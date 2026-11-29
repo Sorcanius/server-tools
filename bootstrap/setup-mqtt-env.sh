@@ -13,7 +13,7 @@ if [[ ! -e "$file" ]]; then
     chown root:server-tools "$file"
     chmod 640 "$file"
     echo "MQTT credential template created: $file"
-    echo "IMPORTANT: edit both credential sets before enabling MQTT publishing."
+    echo "IMPORTANT: edit the shared credentials before enabling MQTT publishing."
     exit 0
 fi
 
@@ -30,16 +30,10 @@ append_if_missing() {
     fi
 }
 
-append_if_missing MQTT_LEGACY_HOST '""' 'Legacy MQTT broker hostname/IP (migration path).'
-append_if_missing MQTT_LEGACY_PORT '"1883"' 'Legacy MQTT broker port.'
-append_if_missing MQTT_LEGACY_USER '""' 'Legacy MQTT username.'
-append_if_missing MQTT_LEGACY_PASSWORD '""' 'Legacy MQTT password.'
-append_if_missing MQTT_LEGACY_ENABLED '"true"' 'Publish legacy messages during migration.'
-append_if_missing MQTT_HOST '""' 'New server-tools MQTT broker hostname/IP.'
+append_if_missing MQTT_HOST '""' 'Shared MQTT broker hostname/IP.'
 append_if_missing MQTT_PORT '"1883"' 'New server-tools MQTT broker port.'
 append_if_missing MQTT_USER '""' 'New server-tools MQTT username.'
 append_if_missing MQTT_PASSWORD '""' 'New server-tools MQTT password.'
-append_if_missing MQTT_NEW_ENABLED '"true"' 'Publish new server-tools events.'
 
 chown root:server-tools "$file"
 chmod 640 "$file"

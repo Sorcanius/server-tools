@@ -132,9 +132,13 @@ Random-Delays gehören in Scheduler-/Konfiguration und nicht in die Fachskripte.
 
 Bestehende produktive MQTT-Verträge werden während der Migration zunächst parallel weiter bedient. Das neue server-tools-Schema wird zusätzlich veröffentlicht, bis Node-RED vollständig umgestellt und geprüft ist.
 
-Die lokale Credential-Datei soll zwei unabhängige Credential-Sätze unterstützen:
+Beide MQTT-Schemata verwenden dieselben lokalen Verbindungsdaten (`MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD`). Der MQTT-Benutzer benötigt Zugriff auf beide Topic-Bereiche:
 
-- Legacy-MQTT für die bestehende Node-RED-Verarbeitung.
-- Neues server-tools-MQTT für das neue Schema.
+- Legacy: `home/device/computer/#` (QoS 0).
+- Neues Schema: `home/device/server-tools/#` (QoS 1).
+
+Optional können `MQTT_LEGACY_ENABLED` und `MQTT_NEW_ENABLED` die Veröffentlichungen getrennt deaktivieren; beide sind standardmäßig aktiviert. Sie sind keine separaten Verbindungsdaten.
+
+Bestehende lokale Konfigurationen vor dem nächsten Lauf prüfen: Die alten Variablen `MQTT_LEGACY_HOST`, `MQTT_LEGACY_PORT`, `MQTT_LEGACY_USER` und `MQTT_LEGACY_PASSWORD` werden nicht mehr verwendet und können nach Übernahme der gemeinsamen Verbindungsdaten manuell entfernt werden. Der Installer löscht keine vorhandenen lokalen Werte.
 
 Keine echten Zugangsdaten gehören ins Repository. Das Umschalten erfolgt erst nach erfolgreichem Parallelbetrieb.

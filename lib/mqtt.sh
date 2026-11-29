@@ -22,10 +22,6 @@ mqtt_load_config() {
         # shellcheck disable=SC1090
         source "$SERVER_TOOLS_MQTT_CONFIG"
     fi
-    : "${MQTT_LEGACY_HOST:=}"
-    : "${MQTT_LEGACY_PORT:=1883}"
-    : "${MQTT_LEGACY_USER:=}"
-    : "${MQTT_LEGACY_PASSWORD:=}"
     : "${MQTT_LEGACY_ENABLED:=true}"
     : "${MQTT_HOST:=}"
     : "${MQTT_PORT:=1883}"
@@ -57,12 +53,12 @@ _mqtt_pub() {
 mqtt_publish_legacy_json() {
     mqtt_load_config || return 1
     _mqtt_bool_true "$MQTT_LEGACY_ENABLED" || return 0
-    _mqtt_configured_host "$MQTT_LEGACY_HOST" || return 0
+    _mqtt_configured_host "$MQTT_HOST" || return 0
     local payload=${1:?payload required}
     local fqdn topic
     fqdn=$(hostname -f 2>/dev/null || hostname)
     topic="home/device/computer/$fqdn"
-    _mqtt_pub "$MQTT_LEGACY_HOST" "$MQTT_LEGACY_PORT" "$MQTT_LEGACY_USER" "$MQTT_LEGACY_PASSWORD" 0 "$topic" "$payload" || true
+    _mqtt_pub "$MQTT_HOST" "$MQTT_PORT" "$MQTT_USER" "$MQTT_PASSWORD" 0 "$topic" "$payload" || true
 }
 
 mqtt_publish_legacy() {
