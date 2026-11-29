@@ -20,6 +20,8 @@ Der Gameserver läuft weiterhin als steam. systemd betreibt Start/Stop/Restart u
 
 Jeder normale Serverstart führt zuerst SteamCMD app_update 380870 validate aus. Danach wird der aktuelle Online-Manifeststand unter /var/lib/server-tools/projects/project-zomboid/server-manifest gespeichert.
 
+Nach jedem SteamCMD-Update setzt der Starter mit jq den Java-Heap auf -Xms1g und -Xmx6g; alle übrigen JVM-Optionen bleiben erhalten. Die Werte stehen vorläufig im Starter. JSON-Fehler brechen den Start ab. jq gehört bereits zu den Framework-Grundpaketen. Der Starter bleibt root:steam 750 (bootstrap/apply-permissions.sh); die Spiel-JSON und ihr Verzeichnis müssen für steam beschreibbar sein. Bei status=203/EXEC zuerst Ausführungsrecht, Verzeichniszugriff und Mount-Optionen prüfen, dann systemctl reset-failed und kontrolliert starten. Keine pauschale Rechteöffnung. Live-Test der Heap-Anpassung steht aus.
+
 ## Updatecheck
 
 Der Schedulerjob project-zomboid-update läuft standardmäßig stündlich um Minute 55 von 00 bis 16 Uhr. Damit erfolgen automatische Restarts nicht in der regulären Spielzeit.
