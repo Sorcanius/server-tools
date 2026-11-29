@@ -23,7 +23,7 @@ if [[ ! -e /etc/server-tools/config/sync.conf ]]; then
     (umask 077; set -o noclobber; sed '/^[a-z]/s/^/# /' "$repo/config/sync.conf" > /etc/server-tools/config/sync.conf)
 fi
 
-"$repo/bootstrap/setup-mqtt-env.sh" >/dev/null
+/usr/bin/python3 -I "$repo/bootstrap/sync-env.py"
 
 groups=/etc/server-tools/scheduler/scheduler-groups.conf
 if [[ ! -e "$groups" ]]; then

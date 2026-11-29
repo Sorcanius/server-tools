@@ -139,6 +139,10 @@ Beide MQTT-Schemata verwenden dieselben lokalen Verbindungsdaten (`MQTT_HOST`, `
 
 Optional können `MQTT_LEGACY_ENABLED` und `MQTT_NEW_ENABLED` die Veröffentlichungen getrennt deaktivieren; beide sind standardmäßig aktiviert. Sie sind keine separaten Verbindungsdaten.
 
-Bestehende lokale Konfigurationen vor dem nächsten Lauf prüfen: Die alten Variablen `MQTT_LEGACY_HOST`, `MQTT_LEGACY_PORT`, `MQTT_LEGACY_USER` und `MQTT_LEGACY_PASSWORD` werden nicht mehr verwendet und können nach Übernahme der gemeinsamen Verbindungsdaten manuell entfernt werden. Der Installer löscht keine vorhandenen lokalen Werte.
+Der automatische ENV-Abgleich kommentiert alte Legacy-Verbindungsparameter als `# DEPRECATED:` aus. Gemeinsame Zugangsdaten vor dem ersten Publish prüfen; alte Verbindungsdaten werden nicht automatisch in neue Schlüssel übernommen.
 
 Keine echten Zugangsdaten gehören ins Repository. Das Umschalten erfolgt erst nach erfolgreichem Parallelbetrieb.
+
+## Automatischer ENV-Vorlagenabgleich
+
+Der Dispatcher gleicht bei jedem Lauf alle `config/*.env.example` mit gleichnamigen lokalen Dateien unter `/etc/server-tools/credentials/` ab. Neue Dateien werden angelegt, fehlende aktive Schlüssel mit Vorlagenwerten ergänzt, bestehende Werte und Kommentare erhalten. Nicht mehr in der Vorlage enthaltene aktive Schlüssel werden als `# DEPRECATED:` auskommentiert. Auskommentierte Zuweisungen in der Vorlage gelten als optionale gültige Schlüssel und werden nicht automatisch aktiviert. Dateien ohne Vorlage bleiben unverändert. Unterstützt werden einfache einzeilige Bash-Zuweisungen; komplexe oder mehrzeilige Dateien werden mit einer Warnung übersprungen. Der Abgleich wertet keine Zugangsdaten aus. Inhaltliche Änderungen erfolgen atomar, mit einem root-only Backup der vorherigen Version unter `credentials/.backups/<datei>.bak` (0600, eine Generation). Die aktive Datei bleibt root:server-tools 0640. Unveränderte Inhalte werden nicht neu geschrieben. Python 3 gehört zu den Framework-Abhängigkeiten.
