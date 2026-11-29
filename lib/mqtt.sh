@@ -115,7 +115,7 @@ mqtt_publish_event() {
     kernel=$(uname -r)
     arch=$(uname -m)
     event_id="${hostname_short}-$(date +%s%N)-$$-$RANDOM"
-    topic="/home/device/server-tools/$category/$fqdn"
+    topic="home/device/server-tools/$category/$fqdn"
 
     payload=$(jq -cn         --argjson details "$details_json"         --arg event_id "$event_id"         --arg hostname "$hostname_short"         --arg fqdn "$fqdn"         --arg user "$(id -un)"         --arg timestamp_utc "$ts_utc"         --arg timestamp_local "$ts_local"         --arg timezone_offset "$tz"         --arg ip "$ip"         --arg mac "$mac"         --arg os "$os"         --arg kernel "$kernel"         --arg arch "$arch"         --arg service "$service"         --arg category "$category"         --arg message "$message"         --argjson exit_code "$exit_code"         '{schema_version:1,event_id:$event_id,system:{hostname:$hostname,fqdn:$fqdn,user:$user,timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset,ip:(if $ip=="" then null else $ip end),mac:(if $mac=="" then null else $mac end),os:(if $os=="" then null else $os end),kernel:$kernel,arch:$arch},service:{name:$service},details:($details + {category:$category,message:$message,exit_code:$exit_code})}')
 
