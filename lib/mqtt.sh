@@ -97,7 +97,7 @@ mqtt_publish_event() {
     local details_json=${5:-'{}'}
     local hostname_short fqdn topic event_id ts_utc ts_local tz ip mac os kernel arch payload
 
-    case "$category" in critical|error|warning|success|heartbeat) ;; *) category=warning ;; esac
+    case "$category" in critical|error|warning|success|heartbeat|info|unknown) ;; *) category=warning ;; esac
     jq -e . >/dev/null 2>&1 <<< "$details_json" || details_json='{}'
 
     hostname_short=$(hostname)
