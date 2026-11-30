@@ -14,6 +14,9 @@ FINAL_RC=0
 msg=""
 REPAIRED=()
 FAILED=()
+MOUNTPOINTS=()
+category=unknown
+reason=check_failed
 
 check_mount() {
     local mountpoint=$1
@@ -38,19 +41,37 @@ repair_mount() {
     return 1
 }
 
-mapfile -t MOUNTPOINTS < <(
-    findmnt --fstab --noheadings --raw --output TARGET | while IFS= read -r target; do
-        [[ -n "$target" && "$target" != / && "$target" != none ]] || continue
-        printf '%s\n' "$target"
-    done
-)
-
+# findmnt returns 1 for an empty result as well as some errors.
+# Retain diagnostics instead of hiding failures inside process substitution.
 if [[ ! -r "$FSTAB" ]]; then
     FINAL_RC=3
+    reason=fstab_unreadable
     msg="UNKNOWN: $FSTAB nicht lesbar"
+fi
+
+if (( FINAL_RC == 0 )); then
+    if targets=$(findmnt --fstab --tab-file "$FSTAB" --noheadings --raw --output TARGET 2>&1); then
+        while IFS= read -r target; do
+            [[ -n "$target" && "$target" != / && "$target" != none ]] || continue
+            MOUNTPOINTS+=("$target")
+        done <<< "$targets"
+    else
+        findmnt_rc=$?
+        if (( findmnt_rc != 1 )) || [[ -n "$targets" ]] || grep -qE '^[[:space:]]*[^#[:space:]]' "$FSTAB"; then
+            FINAL_RC=3
+            reason=fstab_read_failed
+            msg="UNKNOWN: $FSTAB konnte nicht ausgewertet werden"
+            echo "$targets" >&2
+        fi
+    fi
+fi
+
+if (( FINAL_RC != 0 )); then
+    category=unknown
 elif (( ${#MOUNTPOINTS[@]} == 0 )); then
-    FINAL_RC=3
-    msg="UNKNOWN: Keine zu prüfenden Mountpoints in $FSTAB gefunden"
+    category=info
+    reason=no_mountpoints
+    msg="OK: Keine zu prüfenden Mountpoints konfiguriert"
 else
     for MOUNTPOINT in "${MOUNTPOINTS[@]}"; do
         echo "Prüfe: $MOUNTPOINT"
@@ -77,19 +98,25 @@ else
         else
             echo "  CRITICAL: Reparatur fehlgeschlagen"
             FAILED+=("$MOUNTPOINT")
-            (( AFTER_RC > FINAL_RC )) && FINAL_RC=$AFTER_RC
+            if (( AFTER_RC > FINAL_RC )); then FINAL_RC=$AFTER_RC; fi
         fi
     done
 
     if (( ${#FAILED[@]} == 0 )); then
         FINAL_RC=0
         if (( ${#REPAIRED[@]} == 0 )); then
+            category=success
+            reason=all_reachable
             msg="OK: Alle Mountpoints gemountet und erreichbar"
         else
+            category=warning
+            reason=mountpoints_repaired
             REPAIRED_TEXT=$(IFS=', '; echo "${REPAIRED[*]}")
             msg="OK: Mountpoints repariert: $REPAIRED_TEXT"
         fi
     else
+        category=error
+        reason=mountpoints_failed
         FAILED_TEXT=$(IFS=', '; echo "${FAILED[*]}")
         case "$FINAL_RC" in
             1) msg="CRITICAL: Mountpoints nicht gemountet: $FAILED_TEXT" ;;
@@ -102,12 +129,7 @@ fi
 echo "$msg"
 repaired_json=$(printf '%s\n' "${REPAIRED[@]:-}" | jq -Rsc 'split("\n")|map(select(length>0))')
 failed_json=$(printf '%s\n' "${FAILED[@]:-}" | jq -Rsc 'split("\n")|map(select(length>0))')
-details=$(jq -cn --argjson repaired "$repaired_json" --argjson failed "$failed_json" --argjson legacy_status "$FINAL_RC" '{repaired:$repaired,failed:$failed,legacy_status:$legacy_status}')
+details=$(jq -cn --argjson repaired "$repaired_json" --argjson failed "$failed_json" --argjson legacy_status "$FINAL_RC" --argjson checked "${#MOUNTPOINTS[@]}" --arg reason "$reason" '{repaired:$repaired,failed:$failed,legacy_status:$legacy_status,checked:$checked,reason:$reason}')
 
-if (( FINAL_RC == 0 )); then
-    category=success
-else
-    category=error
-fi
 mqtt_publish_both "mountcheck" "$FINAL_RC" "$category" "mount-check" "$msg" "$FINAL_RC" "" "$details"
 exit "$FINAL_RC"
