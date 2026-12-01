@@ -49,4 +49,11 @@ if [[ ! -e "$local_jobs" ]]; then
 fi
 
 "$repo/bootstrap/apply-permissions.sh"
+# Publish only the revision, not access to root-only Git metadata.
+install -d -o root -g root -m 755 /var/lib/server-tools/public
+revision=$(git -C "$repo" rev-parse HEAD)
+revision_tmp=$(mktemp /var/lib/server-tools/public/.revision.XXXXXX)
+printf '%s\n' "$revision" > "$revision_tmp"
+chmod 644 "$revision_tmp"
+mv -fT -- "$revision_tmp" /var/lib/server-tools/public/revision
 "$repo/scheduler/run-scheduler.sh"
