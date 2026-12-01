@@ -124,6 +124,7 @@ Aktuelle zentrale Defaults:
 
 - Debian-Update: täglich 04:00 Uhr, zufälliger Delay bis 7200 s; dadurch effektiver Start zwischen 04:00 und 06:00 Uhr.
 - Mount-Check: stündlich, zufälliger Delay bis 300 s.
+- Heartbeat: alle fünf Minuten, ohne Random-Delay, als server-tools, Timeout 60 s.
 - Project-Zomboid-Update: Wartungsfenster entsprechend dem bisherigen Betrieb; automatische Restarts nicht während der regulären Spielzeit.
 
 Random-Delays gehören in Scheduler-/Konfiguration und nicht in die Fachskripte.
@@ -140,6 +141,8 @@ Beide MQTT-Schemata verwenden dieselben lokalen Verbindungsdaten (`MQTT_HOST`, `
 Optional können `MQTT_LEGACY_ENABLED` und `MQTT_NEW_ENABLED` die Veröffentlichungen getrennt deaktivieren; beide sind standardmäßig aktiviert. Sie sind keine separaten Verbindungsdaten.
 
 Der automatische ENV-Abgleich kommentiert alte Legacy-Verbindungsparameter als `# DEPRECATED:` aus. Gemeinsame Zugangsdaten vor dem ersten Publish prüfen; alte Verbindungsdaten werden nicht automatisch in neue Schlüssel übernommen.
+
+Heartbeat verwendet ausschließlich das neue MQTT-Schema (QoS 1, ohne Retain). Topic: `home/device/server-tools/heartbeat/<fqdn>`. Details enthalten `uptime_seconds`, `server_tools_commit` und das Standardintervall `interval_seconds: 300`. Der Dispatcher stellt den Commit unter `/var/lib/server-tools/public/revision` root-owned und lesbar bereit; `.git` bleibt root-only. Bei lokal abweichendem Zeitplan muss die Empfängerüberwachung entsprechend angepasst werden. Empfohlener Offline-Timeout bei Standardintervall: 660 Sekunden. MQTT-Publish-Fehler werden wie bei anderen Jobs protokolliert; Empfang separat prüfen.
 
 Keine echten Zugangsdaten gehören ins Repository. Das Umschalten erfolgt erst nach erfolgreichem Parallelbetrieb.
 
