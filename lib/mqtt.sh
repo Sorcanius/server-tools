@@ -22,7 +22,6 @@ mqtt_load_config() {
         # shellcheck disable=SC1090
         source "$SERVER_TOOLS_MQTT_CONFIG"
     fi
-    : "${MQTT_LEGACY_ENABLED:=true}"
     : "${MQTT_HOST:=}"
     : "${MQTT_PORT:=1883}"
     : "${MQTT_USER:=}"
@@ -50,31 +49,6 @@ _mqtt_pub() {
     fi
 }
 
-mqtt_publish_legacy_json() {
-    mqtt_load_config || return 1
-    _mqtt_bool_true "$MQTT_LEGACY_ENABLED" || return 0
-    _mqtt_configured_host "$MQTT_HOST" || return 0
-    local payload=${1:?payload required}
-    local fqdn topic
-    fqdn=$(hostname -f 2>/dev/null || hostname)
-    topic="home/device/computer/$fqdn"
-    _mqtt_pub "$MQTT_HOST" "$MQTT_PORT" "$MQTT_USER" "$MQTT_PASSWORD" 0 "$topic" "$payload" || true
-}
-
-mqtt_publish_legacy() {
-    local process=${1:?process required}
-    local status=${2:?status required}
-    local message=${3:-}
-    local error=${4:-}
-    local payload
-    if [[ -n "$error" ]]; then
-        payload=$(jq -cn             --arg devicename "$(hostname)"             --arg process "$process"             --arg status "$status"             --arg message "$message"             --arg error "$error"             '{devicename:$devicename,process:$process,status:$status,message:$message,error:$error,errors:$error}')
-    else
-        payload=$(jq -cn             --arg devicename "$(hostname)"             --arg process "$process"             --arg status "$status"             --arg message "$message"             '{devicename:$devicename,process:$process,status:$status,message:$message}')
-    fi
-    mqtt_publish_legacy_json "$payload"
-}
-
 _mqtt_primary_ip() {
     hostname -I 2>/dev/null | awk '{print $1}'
 }
@@ -85,41 +59,87 @@ _mqtt_primary_mac() {
     [[ -n "$iface" && -r "/sys/class/net/$iface/address" ]] && cat "/sys/class/net/$iface/address" || true
 }
 
+# Cache only static system fields for high-volume producers. Event timestamps
+# and identifiers are generated separately for every event.
+mqtt_system_snapshot() {
+    local ip mac os
+    ip=$(_mqtt_primary_ip) || ip=""
+    mac=$(_mqtt_primary_mac) || mac=""
+    os=$(awk -F= '$1=="PRETTY_NAME" {gsub(/^"|"$/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)
+    jq -cn --arg hostname "$(hostname)" \
+        --arg fqdn "$(hostname -f 2>/dev/null || hostname)" \
+        --arg user "$(id -un)" --arg ip "$ip" --arg mac "$mac" \
+        --arg os "$os" --arg kernel "$(uname -r)" --arg arch "$(uname -m)" \
+        '{hostname:$hostname,fqdn:$fqdn,user:$user,ip:(if $ip=="" then null else $ip end),mac:(if $mac=="" then null else $mac end),os:(if $os=="" then null else $os end),kernel:$kernel,arch:$arch}'
+}
+
+# The explicit allowlists below are the versioned database contract.
+# Adding a field to details alone does not add a database column.
+mqtt_build_event() {
+    local category=$1 service=$2 message=$3 exit_code=$4
+    local details_json=$5 system_json ts_utc ts_local event_id hostname_short
+    case "$category" in critical|error|warning|success|heartbeat|info|unknown) ;; *) return 1 ;; esac
+    [[ "$service" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || return 1
+    [[ "$exit_code" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+    system_json=${MQTT_STATIC_SYSTEM:-}
+    if [[ -z "$system_json" ]]; then
+        system_json=$(mqtt_system_snapshot) || return 1
+    fi
+    hostname_short=${MQTT_STATIC_HOSTNAME:-}
+    if [[ -z "$hostname_short" ]]; then
+        hostname_short=$(jq -er '.hostname' <<< "$system_json") || return 1
+    fi
+    ts_utc=$(date -u --iso-8601=seconds)
+    ts_local=$(date --iso-8601=seconds)
+    event_id="${hostname_short}-$(date +%s%N)-${BASHPID}-$RANDOM"
+    jq -cen --argjson details "$details_json" --argjson system "$system_json" \
+        --arg event_id "$event_id" --arg timestamp_utc "$ts_utc" \
+        --arg timestamp_local "$ts_local" --arg timezone_offset "$(date +%:z)" \
+        --arg service "$service" --arg category "$category" --arg message "$message" \
+        --argjson exit_code "$exit_code" '
+        def select_keys($keys): with_entries(select(.key as $k | $keys | index($k) != null));
+        def prefix($p): with_entries(.key |= ($p + .));
+        def db_keys($s):
+            if $s == "heartbeat" then ["uptime_seconds","server_tools_commit","interval_seconds"]
+            elif $s == "debian-update" then ["updated","step","error"]
+            elif $s == "mount-check" then ["repaired","failed","legacy_status","checked","reason"]
+            elif $s == "project-zomboid" then ["available_version","installed_version","mod_check","mod_result","reasons","update_type","error"]
+            elif $s == "pi-usb-disk-check" then ["disk_serial","disk_model","disk_index","disk_count","step","step_name","step_count","mode","event_type","step_status","result","elapsed_seconds","progress_percent","estimated_total_seconds","eta_seconds","offset_bytes","total_bytes","rate_bytes_per_second","phase","result_grade","smart_health","reallocated","pending","uncorrectable","crc_errors","final_long_exit_code","destructive_test","information","log_path","success_count","failed_count","legacy_queue","previous_marker","initial_long_exit_code","progress_interval_seconds","disconnect_grace_seconds","chunk_mib","smart_restart_count","max_smart_restarts"]
+            elif $s == "pihole-dns2mqtt" then ["timestamp","request_id","client","client_id","client_ip","client_mac","domain","query_type","target"]
+            else [] end;
+        if ($details | type) != "object" then error("details must be an object") else
+        {schema_version:2,event_id:$event_id,
+         system:($system + {timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
+         service:{name:$service},
+         details:($details + {category:$category,message:$message,exit_code:$exit_code})}
+        | . + {db: (
+            {db_schema_version:1,schema_version:.schema_version,event_id:.event_id}
+            + (.system | select_keys(["hostname","fqdn","user","timestamp_utc","timestamp_local","timezone_offset","ip","mac","os","kernel","arch"]) | prefix("system_"))
+            + {service_name:.service.name}
+            + (.details | select_keys(["category","message","exit_code"] + db_keys($service)) | prefix("details_"))
+        )} end'
+}
+
+# Strict delivery result for queue-based producers; the already generated
+# payload is replayed without changing event_id or event timestamps.
+mqtt_publish_prepared() {
+    mqtt_load_config || return 1
+    _mqtt_bool_true "$MQTT_NEW_ENABLED" || return 1
+    _mqtt_configured_host "$MQTT_HOST" || return 1
+    local payload=$1 topic
+    topic=$(jq -er 'select(.schema_version == 2 and (.db | type) == "object") |
+        "home/device/server-tools/" + .details.category + "/" + .system.fqdn' <<< "$payload") || return 1
+    _mqtt_pub "$MQTT_HOST" "$MQTT_PORT" "$MQTT_USER" "$MQTT_PASSWORD" 1 "$topic" "$payload"
+}
+
+# Scheduled jobs retain best-effort MQTT delivery; a broker outage must not
+# turn a successful OS update or mount repair into a failed job.
 mqtt_publish_event() {
     mqtt_load_config || return 1
     _mqtt_bool_true "$MQTT_NEW_ENABLED" || return 0
     _mqtt_configured_host "$MQTT_HOST" || return 0
-
-    local category=${1:?category required}
-    local service=${2:?service required}
-    local message=${3:-}
-    local exit_code=${4:-0}
-    local details_json=${5:-'{}'}
-    local hostname_short fqdn topic event_id ts_utc ts_local tz ip mac os kernel arch payload
-
-    case "$category" in critical|error|warning|success|heartbeat|info|unknown) ;; *) category=warning ;; esac
-    jq -e . >/dev/null 2>&1 <<< "$details_json" || details_json='{}'
-
-    hostname_short=$(hostname)
-    fqdn=$(hostname -f 2>/dev/null || hostname)
-    ts_utc=$(date -u --iso-8601=seconds)
-    ts_local=$(date --iso-8601=seconds)
-    tz=$(date +%:z)
-    ip=$(_mqtt_primary_ip)
-    mac=$(_mqtt_primary_mac)
-    os=$(awk -F= '$1=="PRETTY_NAME" {gsub(/^"|"$/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)
-    kernel=$(uname -r)
-    arch=$(uname -m)
-    event_id="${hostname_short}-$(date +%s%N)-$$-$RANDOM"
-    topic="home/device/server-tools/$category/$fqdn"
-
-    payload=$(jq -cn         --argjson details "$details_json"         --arg event_id "$event_id"         --arg hostname "$hostname_short"         --arg fqdn "$fqdn"         --arg user "$(id -un)"         --arg timestamp_utc "$ts_utc"         --arg timestamp_local "$ts_local"         --arg timezone_offset "$tz"         --arg ip "$ip"         --arg mac "$mac"         --arg os "$os"         --arg kernel "$kernel"         --arg arch "$arch"         --arg service "$service"         --arg category "$category"         --arg message "$message"         --argjson exit_code "$exit_code"         '{schema_version:1,event_id:$event_id,system:{hostname:$hostname,fqdn:$fqdn,user:$user,timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset,ip:(if $ip=="" then null else $ip end),mac:(if $mac=="" then null else $mac end),os:(if $os=="" then null else $os end),kernel:$kernel,arch:$arch},service:{name:$service},details:($details + {category:$category,message:$message,exit_code:$exit_code})}')
-
-    _mqtt_pub "$MQTT_HOST" "$MQTT_PORT" "$MQTT_USER" "$MQTT_PASSWORD" 1 "$topic" "$payload" || true
-}
-
-mqtt_publish_both() {
-    local legacy_process=$1 legacy_status=$2 category=$3 service=$4 message=$5 exit_code=${6:-0} error=${7:-} details=${8:-'{}'}
-    mqtt_publish_legacy "$legacy_process" "$legacy_status" "$message" "$error"
-    mqtt_publish_event "$category" "$service" "$message" "$exit_code" "$details"
+    local payload details="${5:-}"
+    [[ -n "$details" ]] || details='{}'
+    payload=$(mqtt_build_event "$1" "$2" "$3" "${4:-0}" "$details") || return 1
+    mqtt_publish_prepared "$payload" || true
 }

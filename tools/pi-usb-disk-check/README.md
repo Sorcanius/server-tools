@@ -11,3 +11,5 @@ Werkzeug zur intensiven Prüfung von per USB/SATA angeschlossenen HDDs/SSDs auf 
 Das Tool führt SMART- und Oberflächentests aus und kann je nach Modus destruktiv arbeiten. Vor einem destruktiven Lauf muss sichergestellt sein, dass keine benötigten Daten auf dem Datenträger liegen.
 
 MQTT-Credentials werden nicht im Repository gespeichert.
+
+MQTT-Schema 2, Service `pi-usb-disk-check`: Schritte, Fortschritt, Fehler und Endberichte mit strukturierten Details und `db`-Spalten. Vollständige Ereignisse werden vor Veröffentlichung lokal in der MQTT-Queue gespeichert und mit gleicher Event-ID erneut gesendet. Alte Textmeldungen werden als `legacy_queue` markiert. Keine Änderung an den SMART- oder Oberflächentest-Algorithmen.

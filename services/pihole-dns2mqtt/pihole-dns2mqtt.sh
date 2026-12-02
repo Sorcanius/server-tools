@@ -22,6 +22,11 @@ fi
 
 # shellcheck disable=SC1090
 source "$CONFIG_FILE"
+source /opt/server-tools/lib/mqtt.sh
+if ! _mqtt_bool_true "${MQTT_NEW_ENABLED:-true}"; then exit 0; fi
+MQTT_STATIC_SYSTEM=$(mqtt_system_snapshot)
+MQTT_STATIC_HOSTNAME=$(jq -er '.hostname' <<< "$MQTT_STATIC_SYSTEM")
+MQTT_STATIC_FQDN=$(jq -er '.fqdn' <<< "$MQTT_STATIC_SYSTEM")
 
 : "${MQTT_HOST:?MQTT_HOST is not set in $CONFIG_FILE}"
 : "${MQTT_PORT:=1883}"
@@ -30,7 +35,7 @@ source "$CONFIG_FILE"
 
 # Pi-hole-specific settings belong in this script, not in the generic MQTT
 # credential file.
-readonly MQTT_BASE_TOPIC="home/device/pihole"
+readonly MQTT_BASE_TOPIC="home/device/server-tools/info/$MQTT_STATIC_FQDN"
 readonly MQTT_QOS="0"
 readonly PIHOLE_LOG="/var/log/pihole/pihole.log"
 readonly UNBOUND_TARGET="127.0.0.1#5335"
@@ -243,7 +248,8 @@ build_payload() {
     local client_ip="$2"
     local domain="$3"
     local query_type="$4"
-    local client mac client_id timestamp
+    local target="$5"
+    local client mac client_id timestamp details
 
     resolve_client_name "$client_ip"
     resolve_client_mac "$client_ip"
@@ -253,7 +259,7 @@ build_payload() {
     timestamp="$(date --iso-8601=seconds)"
     domain="${domain%.}"
 
-    BUILT_PAYLOAD="$(jq -cn \
+    details="$(jq -cn \
         --arg timestamp "$timestamp" \
         --arg request_id "$serial" \
         --arg client "$client" \
@@ -261,8 +267,10 @@ build_payload() {
         --arg client_ip "$client_ip" \
         --arg client_mac "$mac" \
         --arg domain "$domain" \
+        --arg target "$target" \
         --arg query_type "$query_type" \
         '{
+            target: $target,
             timestamp: $timestamp,
             request_id: $request_id,
             client: $client,
@@ -272,6 +280,7 @@ build_payload() {
             domain: $domain,
             query_type: (if $query_type == "" then null else $query_type end)
         }')"
+    BUILT_PAYLOAD=$(mqtt_build_event info pihole-dns2mqtt "DNS request" 0 "$details")
 }
 
 prune_query_cache() {
@@ -285,16 +294,16 @@ prune_query_cache() {
 }
 
 if [[ "$PUBLISH_REQUESTS_TO_UNBOUND" == "true" ]]; then
-    start_publisher "unbound" "$MQTT_BASE_TOPIC/RequestsToUnbound"
+    start_publisher "unbound" "$MQTT_BASE_TOPIC"
 fi
 if [[ "$PUBLISH_REQUESTS_TO_PIHOLE" == "true" ]]; then
-    start_publisher "pihole" "$MQTT_BASE_TOPIC/RequestsToPihole"
+    start_publisher "pihole" "$MQTT_BASE_TOPIC"
 fi
 
 echo "Monitoring $PIHOLE_LOG"
 echo "Unbound target: $UNBOUND_TARGET"
-[[ "$PUBLISH_REQUESTS_TO_UNBOUND" == "true" ]] && echo "MQTT: $MQTT_BASE_TOPIC/RequestsToUnbound"
-[[ "$PUBLISH_REQUESTS_TO_PIHOLE" == "true" ]] && echo "MQTT: $MQTT_BASE_TOPIC/RequestsToPihole"
+[[ "$PUBLISH_REQUESTS_TO_UNBOUND" == "true" ]] && echo "MQTT: $MQTT_BASE_TOPIC (unbound)"
+[[ "$PUBLISH_REQUESTS_TO_PIHOLE" == "true" ]] && echo "MQTT: $MQTT_BASE_TOPIC (pihole)"
 echo "Waiting for new DNS log entries..."
 
 line_count=0
@@ -325,7 +334,7 @@ while IFS= read -r -u "$TAIL_FD" line; do
         QUERY_TS["$serial"]="$EPOCHSECONDS"
 
         if [[ "$PUBLISH_REQUESTS_TO_PIHOLE" == "true" ]]; then
-            build_payload "$serial" "$client_ip" "$domain" "$query_type"
+            build_payload "$serial" "$client_ip" "$domain" "$query_type" pihole
             publish_line "pihole" "$BUILT_PAYLOAD"
         fi
 
@@ -341,7 +350,7 @@ while IFS= read -r -u "$TAIL_FD" line; do
             query_type="${QUERY_TYPE[$serial]:-}"
             # Prefer the domain from the matching query line if available.
             domain="${QUERY_DOMAIN[$serial]:-$domain}"
-            build_payload "$serial" "$client_ip" "$domain" "$query_type"
+            build_payload "$serial" "$client_ip" "$domain" "$query_type" unbound
             publish_line "unbound" "$BUILT_PAYLOAD"
         fi
 

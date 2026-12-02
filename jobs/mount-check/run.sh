@@ -131,5 +131,5 @@ repaired_json=$(printf '%s\n' "${REPAIRED[@]:-}" | jq -Rsc 'split("\n")|map(sele
 failed_json=$(printf '%s\n' "${FAILED[@]:-}" | jq -Rsc 'split("\n")|map(select(length>0))')
 details=$(jq -cn --argjson repaired "$repaired_json" --argjson failed "$failed_json" --argjson legacy_status "$FINAL_RC" --argjson checked "${#MOUNTPOINTS[@]}" --arg reason "$reason" '{repaired:$repaired,failed:$failed,legacy_status:$legacy_status,checked:$checked,reason:$reason}')
 
-mqtt_publish_both "mountcheck" "$FINAL_RC" "$category" "mount-check" "$msg" "$FINAL_RC" "" "$details"
+mqtt_publish_event "$category" "mount-check" "$msg" "$FINAL_RC" "$details"
 exit "$FINAL_RC"

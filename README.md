@@ -73,7 +73,7 @@ Cron ruft /usr/local/sbin/server-tools-launcher minütlich als root auf. Dieser 
 
 ## Stand
 
-Scheduler-Basis, Dual-MQTT, Debian-Update, Mount-Check und die erste Project-Zomboid-Migration sind implementiert und für kontrollierte Tests vorgesehen.
+Scheduler-Basis, MQTT, Debian-Update, Mount-Check und die erste Project-Zomboid-Migration sind implementiert und für kontrollierte Tests vorgesehen.
 
 Neue Job-Gruppen werden lokal immer als deaktiviert angelegt. Erst ein lokales Opt-in unter /etc/server-tools/scheduler/scheduler-groups.conf aktiviert Jobs auf einem Gerät.
 
@@ -129,22 +129,23 @@ Aktuelle zentrale Defaults:
 
 Random-Delays gehören in Scheduler-/Konfiguration und nicht in die Fachskripte.
 
-## MQTT-Migration
+## MQTT- und Datenbankschnittstelle
 
-Bestehende produktive MQTT-Verträge werden während der Migration zunächst parallel weiter bedient. Das neue server-tools-Schema wird zusätzlich veröffentlicht, bis Node-RED vollständig umgestellt und geprüft ist.
+Alle server-tools-Sender verwenden das Ereignisformat `schema_version: 2` unter `home/device/server-tools/<category>/<fqdn>`. Legacy-Publishing aus diesem Repository entfällt. Alte externe Skripte und Node-RED-Empfänger müssen separat geprüft werden.
 
-Beide MQTT-Schemata verwenden dieselben lokalen Verbindungsdaten (`MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD`). Der MQTT-Benutzer benötigt Zugriff auf beide Topic-Bereiche:
+- `system`: Hostname, FQDN, Benutzer, IP, MAC, OS, Kernel, Architektur und Ereigniszeit (UTC/lokal).
+- `service.name`: stabiler Servicename (Kleinbuchstaben, Zahlen, Bindestriche); SQL-Tabellenname durch Ersetzen von Bindestrichen mit Unterstrichen.
+- `details`: unveränderte fachliche Daten inklusive category, message und exit_code.
+- `db`: ausschließlich freigegebene Spalten, flach auf erster Ebene; gemeinsame Felder mit `system_`, `service_` und `details_`. Die expliziten Allowlisten in `lib/mqtt.sh` sind der DB-Vertrag (`db_schema_version: 1`). Neue Details werden erst durch bewusste Freigabe gespeichert. Feldnamen, Bedeutung, Einheit und Datentyp sind stabil zu halten. Objekte und Arrays innerhalb von db sind als JSONB zu speichern, nicht rekursiv aufzulösen. Nullwerte bleiben null; der Empfänger muss Typen bei der Tabellenerstellung eindeutig bestimmen.
+- Zeitstempel im Payload sind ISO-8601-Strings; der Empfänger entscheidet über die SQL-Typen und fügt die TimescaleDB-Zeitspalte hinzu.
+- MQTT QoS 1 ohne Retain für Jobs, Heartbeat und Disk-Check. Pi-hole behält seinen persistenten QoS-0-Publisher und kennzeichnet den Zielstream in `details.target` / `db.details_target`.
+- Disk-Check speichert vollständige MQTT-Ereignisse lokal vor dem Publish und behält bei Wiederholung event_id und Zeitstempel. QoS 1 kann Duplikate verursachen. Alte Text-Queue-Dateien werden mit Kennzeichen `details_legacy_queue` übernommen; deren ursprünglicher Ereigniszeitpunkt ist nicht rekonstruierbar.
 
-- Legacy: `home/device/computer/#` (QoS 0).
-- Neues Schema: `home/device/server-tools/#` (QoS 1).
+Die lokalen Verbindungsdaten `MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD` benötigen Zugriff auf `home/device/server-tools/#`. `MQTT_NEW_ENABLED` bleibt der optionale Publish-Schalter (Standard true).
 
-Optional können `MQTT_LEGACY_ENABLED` und `MQTT_NEW_ENABLED` die Veröffentlichungen getrennt deaktivieren; beide sind standardmäßig aktiviert. Sie sind keine separaten Verbindungsdaten.
+Heartbeat-Standardintervall: 300 Sekunden; empfohlener Offline-Timeout: 660 Sekunden. Der Dispatcher veröffentlicht den Git-Commit unter `/var/lib/server-tools/public/revision`; .git bleibt root-only.
 
-Der automatische ENV-Abgleich kommentiert alte Legacy-Verbindungsparameter als `# DEPRECATED:` aus. Gemeinsame Zugangsdaten vor dem ersten Publish prüfen; alte Verbindungsdaten werden nicht automatisch in neue Schlüssel übernommen.
-
-Heartbeat verwendet ausschließlich das neue MQTT-Schema (QoS 1, ohne Retain). Topic: `home/device/server-tools/heartbeat/<fqdn>`. Details enthalten `uptime_seconds`, `server_tools_commit` und das Standardintervall `interval_seconds: 300`. Der Dispatcher stellt den Commit unter `/var/lib/server-tools/public/revision` root-owned und lesbar bereit; `.git` bleibt root-only. Bei lokal abweichendem Zeitplan muss die Empfängerüberwachung entsprechend angepasst werden. Empfohlener Offline-Timeout bei Standardintervall: 660 Sekunden. MQTT-Publish-Fehler werden wie bei anderen Jobs protokolliert; Empfang separat prüfen.
-
-Keine echten Zugangsdaten gehören ins Repository. Das Umschalten erfolgt erst nach erfolgreichem Parallelbetrieb.
+Keine Zugangsdaten ins Repository übernehmen. Node-RED und Datenbankschema server_tools sind getrennte Rollout-Schritte.
 
 ## Automatischer ENV-Vorlagenabgleich
 

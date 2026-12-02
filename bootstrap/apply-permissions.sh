@@ -71,7 +71,6 @@ for path in "${root_read[@]}"; do set_root_file 600 "$path"; done
 
 # Shared framework libraries/helpers: root owns them; server-tools may read/execute.
 set_group_file 640 "$account" "$repo/lib/mqtt.sh"
-set_group_file 750 "$account" "$repo/lib/send2mqtt-legacy.sh"
 set_group_file 750 "$account" "$repo/services/pihole-dns2mqtt/pihole-dns2mqtt.sh"
 
 # Project Zomboid service files are executed/read by the dedicated steam account.
@@ -136,7 +135,6 @@ verify_dir_mode() {
 for path in "${root_exec[@]}"; do verify_file_mode root root 755 "$path"; done
 for path in "${root_read[@]}"; do verify_file_mode root root 600 "$path"; done
 verify_file_mode root "$account" 640 "$repo/lib/mqtt.sh"
-verify_file_mode root "$account" 750 "$repo/lib/send2mqtt-legacy.sh"
 verify_file_mode root "$account" 750 "$repo/services/pihole-dns2mqtt/pihole-dns2mqtt.sh"
 
 if id steam >/dev/null 2>&1 && getent group steam >/dev/null 2>&1; then

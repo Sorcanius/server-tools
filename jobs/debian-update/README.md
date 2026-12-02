@@ -6,4 +6,4 @@ Standard: täglich 04:00 Uhr mit bis zu 7200 Sekunden zufälligem Delay, also ef
 
 Die bisherige Updatefolge wird zunächst beibehalten: `apt update`, `full-upgrade`, `upgrade`, `dist-upgrade`, `autoremove`.
 
-Während der MQTT-Migration wird der Legacy-Prozess `debianupdate` weiter gesendet und parallel das neue server-tools-Schema veröffentlicht.
+MQTT-Service `debian-update` verwendet ausschließlich Schema 2 mit `db`. Erfolg enthält `details.updated`, Fehler enthalten `details.step` und `details.error`.

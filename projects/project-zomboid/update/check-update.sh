@@ -22,7 +22,7 @@ online=$(pz_online_manifest 2>/dev/null || true)
 if [[ ! "$online" =~ ^[0-9]+$ ]]; then
     err="Fehler bei der Abfrage der aktuellen ProjectZomboid-Version"
     echo "$err" >&2
-    mqtt_publish_both "gameserverupdate" "failure" "error" "project-zomboid" "Upgrade-Prüfung fehlgeschlagen" 1 "$err" '{"update_type":"server"}'
+    mqtt_publish_event "error" "project-zomboid" "Upgrade-Prüfung fehlgeschlagen" 1 "$(jq -cn --arg error "$err" '{update_type:"server",error:$error}')"
     exit 1
 fi
 
@@ -73,7 +73,7 @@ if (( ${#reasons[@]} == 0 )); then
     message="ProjectZomboid-Server ist up2date. Version: $online."
     details=$(jq -cn --arg online "$online" --arg mod_check "$mod_check" --arg mod_result "$mod_result" '{available_version:$online,installed_version:$online,mod_check:$mod_check,mod_result:(if $mod_result=="" then null else $mod_result end)}')
     echo "$message"
-    mqtt_publish_both "gameserverupdate" "success" "success" "project-zomboid" "$message" 0 "" "$details"
+    mqtt_publish_event "success" "project-zomboid" "$message" 0 "$details"
     if [[ "$mod_check" == unknown ]]; then
         mqtt_publish_event warning project-zomboid "Mod-Updateprüfung lieferte keine eindeutige Antwort" 0 "$details"
     fi
@@ -84,7 +84,7 @@ reason_text=$(IFS=', '; echo "${reasons[*]}")
 message="ProjectZomboid-Update erkannt ($reason_text). Onlineversion: $online. Installierte Version: $installed."
 details=$(jq -cn --arg online "$online" --arg installed "$installed" --arg reasons "$reason_text" --arg mod_check "$mod_check" '{available_version:$online,installed_version:$installed,reasons:$reasons,mod_check:$mod_check}')
 echo "$message"
-mqtt_publish_both "gameserverupdate" "success" "warning" "project-zomboid" "$message" 0 "" "$details"
+mqtt_publish_event "warning" "project-zomboid" "$message" 0 "$details"
 
 if [[ "$service_active" != true ]]; then
     warning="Update erkannt, aber $PZ_SERVICE ist gestoppt; kein automatischer Start/Restart."

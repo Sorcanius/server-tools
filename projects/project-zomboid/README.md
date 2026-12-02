@@ -54,4 +54,4 @@ Scheduler lokal aktivieren über /etc/server-tools/scheduler/scheduler-groups.co
 
 project-zomboid=enabled
 
-Während der Migration bleibt process=gameserverupdate auf dem Legacy-MQTT-Pfad erhalten und das neue server-tools-Schema wird parallel gesendet.
+MQTT-Service `project-zomboid` verwendet ausschließlich Schema 2. Versionsnummern/Steam-Manifeste bleiben Strings; Update- und Fehlerdetails werden explizit in `db` übernommen.

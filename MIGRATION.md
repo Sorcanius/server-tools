@@ -7,8 +7,9 @@ Die neuen Jobs werden zunächst parallel zu bestehenden Installationen getestet.
 - Scheduler läuft zuverlässig und gewünschte Gruppen sind lokal freigegeben.
 - Debian-Update und Mount-Check wurden mindestens einmal erfolgreich über server-tools ausgeführt.
 - Project-Zomboid-Updatecheck erkennt Server- und Modupdates wie erwartet.
-- Legacy-MQTT erreicht die bestehende Node-RED-Verarbeitung weiterhin.
-- Neues MQTT-Schema wird parallel korrekt empfangen.
+- MQTT-Schema 2 einschließlich db-Vertrag Version 1 wird korrekt empfangen.
+- Node-RED verarbeitet die neuen Topics und speichert db-Spalten inklusive JSONB korrekt. Alte externe Sender/Empfänger separat prüfen.
+- Disk-Check-Queue bei Broker-Ausfall und Wiederverbindung mit unveränderter Event-ID prüfen (ohne destruktiven Datenträgertest).
 - systemd-Units wurden per Dry-Run und anschließend kontrolliert geprüft.
 
 ## Später automatisierbare Altlasten

@@ -27,7 +27,6 @@ cd /
 SCRIPT_NAME="$(basename "$0")"
 TOTAL_STEPS=10
 MODE="auto"                         # auto | force | never
-MQTT_SENDER=/opt/server-tools/lib/send2mqtt-legacy.sh
 SMART_POLL_SECONDS=60
 PROGRESS_INTERVAL_SECONDS=3600
 DISCONNECT_GRACE_SECONDS=300
@@ -74,6 +73,7 @@ esac
 if (( EUID != 0 )); then
   exec /usr/bin/sudo -- /opt/server-tools/tools/pi-usb-disk-check/pi-usb-disk-check.sh "$@"
 fi
+source /opt/server-tools/lib/mqtt.sh || exit 1
 RUN_USER=root
 RUN_GROUP=root
 RUN_HOME=/root
@@ -102,7 +102,7 @@ if ! flock -n 9; then
   exit 1
 fi
 
-for cmd in smartctl lsblk blockdev awk grep sed dd flock date stat sync; do
+for cmd in smartctl lsblk blockdev awk grep sed dd flock date stat sync jq mosquitto_pub; do
   command -v "$cmd" >/dev/null 2>&1 || {
     echo "Missing command: $cmd" >&2
     exit 1
@@ -186,45 +186,47 @@ clear_state() {
 }
 
 raw_mqtt_send() {
-  local msg="$1"
-  [[ -x "$MQTT_SENDER" ]] || return 1
-  # The disk checker itself requires root for raw block-device access.
-  # MQTT publishing therefore stays in the same privileged process; the
-  # original sudo user is still used only for ownership of generated logs/state.
-  printf '%s\n' "$msg" | "$MQTT_SENDER"
+  mqtt_publish_prepared "$1"
 }
 
 queue_mqtt() {
   local msg="$1" f
-  f="$QUEUE_DIR/$(date +%s)-$$-$RANDOM.msg"
-  printf '%s\n' "$msg" > "$f"
-  chown "$RUN_USER:$RUN_GROUP" "$f" 2>/dev/null || true
+  f="$QUEUE_DIR/$(date +%s%N)-$$-$RANDOM.msg"
+  printf '%s\n' "$msg" > "$f.tmp" && mv -- "$f.tmp" "$f"
 }
 
 flush_mqtt_queue() {
   local f msg
+  local -a files
   shopt -s nullglob
-  for f in "$QUEUE_DIR"/*.msg; do
-    msg="$(cat "$f")"
-    if raw_mqtt_send "$msg" >/dev/null 2>&1; then
-      rm -f "$f"
-    else
-      shopt -u nullglob
-      return 1
-    fi
-  done
+  files=("$QUEUE_DIR"/*.msg)
   shopt -u nullglob
-  return 0
+  for f in "${files[@]}"; do
+    msg="$(cat "$f")" || return 1
+    # Convert previously queued human-readable messages once. Their original
+    # event timestamp was not retained by the old format.
+    if ! jq -e 'type == "object" and .schema_version == 2 and (.db | type) == "object"' >/dev/null 2>&1 <<< "$msg"; then
+      msg=$(mqtt_build_event info pi-usb-disk-check "$msg" 0 '{"legacy_queue":true,"event_type":"legacy_queue"}') || return 1
+      printf '%s\n' "$msg" > "$f.tmp" && mv -- "$f.tmp" "$f" || return 1
+    fi
+    raw_mqtt_send "$msg" >/dev/null || return 1
+    rm -f -- "$f" || return 1
+  done
 }
 
 mqtt_send() {
-  local msg="$1"
-  flush_mqtt_queue || true
-  if ! raw_mqtt_send "$msg" >/dev/null 2>&1; then
-    queue_mqtt "$msg"
-    return 1
-  fi
-  return 0
+  local msg="$1" category="${2:-info}" rc="${3:-0}" extra="${4:-}" details payload
+  [[ -n "$extra" ]] || extra='{}'
+  details=$(jq -cn --arg serial "$CURRENT_SERIAL" --arg model "$CURRENT_MODEL" \
+      --argjson disk_index "$CURRENT_DISK_INDEX" --argjson disk_count "$TARGET_COUNT" \
+      --argjson step "$CURRENT_STEP" --arg step_name "$CURRENT_STEP_NAME" \
+      --argjson step_count "$TOTAL_STEPS" --arg mode "$MODE" --argjson extra "$extra" \
+      '{disk_serial:(if $serial=="" then null else $serial end),disk_model:(if $model=="" then null else $model end),disk_index:$disk_index,disk_count:$disk_count,step:$step,step_name:$step_name,step_count:$step_count,mode:$mode} + $extra') || return 1
+  payload=$(mqtt_build_event "$category" pi-usb-disk-check "$msg" "$rc" "$details") || return 1
+  # Persist before delivery, so an interruption between creation and publish
+  # does not lose a message. QoS 1 can deliver a duplicate: event_id is stable.
+  queue_mqtt "$payload" || return 1
+  flush_mqtt_queue
 }
 
 context_prefix() {
@@ -241,7 +243,7 @@ notify_error() {
   local detail="$1" msg
   msg="$(context_prefix)
 FEHLER: $detail"
-  mqtt_send "$msg" || true
+  mqtt_send "$msg" error 1 '{"event_type":"error"}' || true
   EXIT_NOTICE_SENT=1
 }
 
@@ -257,7 +259,7 @@ step_start() {
 }
 
 step_finish() {
-  local n="$1" name="$2" result="$3" log="$4" status="${5:-abgeschlossen}" msg
+  local n="$1" name="$2" result="$3" log="$4" status="${5:-abgeschlossen}" msg category=success rc=0 extra
   {
     echo "[$(now)] Step $n von $TOTAL_STEPS $status: $name – $result"
     echo "===== STEP $n/$TOTAL_STEPS END: $name ====="
@@ -266,7 +268,13 @@ step_finish() {
   msg="$(context_prefix)
 $status: $name
 $result"
-  mqtt_send "$msg" || true
+  case "$status" in
+    FEHLER) category=error; rc=1 ;;
+    "abgeschlossen mit Befund") category=warning ;;
+    übersprungen) category=info ;;
+  esac
+  extra=$(jq -cn --arg status "$status" --arg result "$result" '{event_type:"step_finished",step_status:$status,result:$result}') || return 1
+  mqtt_send "$msg" "$category" "$rc" "$extra" || true
 }
 
 step_skip() {
@@ -420,7 +428,7 @@ Laufzeit: $(human_duration "$elapsed")
 Fortschritt: ca. ${progress}%
 Geschätzte Gesamtdauer: $(human_duration "$estimated_total")
 Restzeit: ca. $(human_duration "$eta")"
-  mqtt_send "$msg" || true
+  mqtt_send "$msg" info 0 "$(jq -cn --argjson elapsed "$elapsed" --argjson progress "$progress" --argjson total "$estimated_total" --argjson eta "$eta" '{event_type:"smart_progress",elapsed_seconds:$elapsed,progress_percent:$progress,estimated_total_seconds:$total,eta_seconds:$eta}')" || true
 }
 
 run_smart_long_test() {
@@ -503,7 +511,7 @@ run_smart_long_test() {
         had_disconnect=0
         echo "[$(now)] SMART test was interrupted; restarting ($restarts/$MAX_SMART_RESTARTS)." | tee -a "$log"
         mqtt_send "$(context_prefix)
-SMART-Test wurde unterbrochen. Platte ist wieder erreichbar; Step wird automatisch neu gestartet ($restarts/$MAX_SMART_RESTARTS)." || true
+SMART-Test wurde unterbrochen. Platte ist wieder erreichbar; Step wird automatisch neu gestartet ($restarts/$MAX_SMART_RESTARTS)." warning 0 "$(jq -cn --argjson count "$restarts" --argjson max "$MAX_SMART_RESTARTS" '{event_type:"smart_restart",smart_restart_count:$count,max_smart_restarts:$max}')" || true
         if smart "$dev" -t long 2>&1 | tee -a "$log"; then
           start="$(epoch)"
           last_progress="$start"
@@ -552,7 +560,7 @@ chunked_surface_io() {
         echo "[$(now)] Resuming $phase from checkpoint $offset/$total bytes." | tee -a "$log"
         mqtt_send "$(context_prefix)
 $step_name wird aus Checkpoint fortgesetzt.
-Fortschritt beim Wiederanlauf: $(human_gb "$offset") / $(human_gb "$total") ($(percent_of "$offset" "$total")%)" || true
+Fortschritt beim Wiederanlauf: $(human_gb "$offset") / $(human_gb "$total") ($(percent_of "$offset" "$total")%)" info 0 "$(jq -cn --arg phase "$phase" --argjson offset "$offset" --argjson total "$total" '{event_type:"checkpoint_resume",phase:$phase,offset_bytes:$offset,total_bytes:$total}')" || true
       fi
     fi
   fi
@@ -629,7 +637,7 @@ laufend: $step_name
 Laufzeit seit diesem Start: $(human_duration "$elapsed")
 Fortschritt: $(human_gb "$offset") / $(human_gb "$total") (${pct}%)
 Durchschnitt: $(awk -v r="$rate" 'BEGIN {printf "%.1f MB/s", r/1000000}')
-Restzeit: ca. $(human_duration "$eta")" || true
+Restzeit: ca. $(human_duration "$eta")" info 0 "$(jq -cn --arg phase "$phase" --argjson elapsed "$elapsed" --argjson offset "$offset" --argjson total "$total" --argjson rate "$rate" --argjson eta "$eta" '{event_type:"surface_progress",phase:$phase,elapsed_seconds:$elapsed,offset_bytes:$offset,total_bytes:$total,rate_bytes_per_second:$rate,eta_seconds:$eta,progress_percent:(if $total>0 then $offset*100/$total else 0 end)}')" || true
       last_progress="$now_s"
     fi
   done
@@ -666,6 +674,8 @@ process_disk() {
   local result_grade summary info resume_phase="" resume_offset=0
 
   CURRENT_DISK_INDEX="$index"
+  CURRENT_STEP=0
+  CURRENT_STEP_NAME="identify"
   CURRENT_SERIAL="$expected_serial"
   CURRENT_MODEL="UNKNOWN_MODEL"
 
@@ -863,7 +873,7 @@ process_disk() {
 Endbericht
 $info
 ERGEBNIS: $summary
-Protokoll: $log" || true
+Protokoll: $log" "$(case "$result_grade" in OK) echo success;; WARN) echo warning;; *) echo error;; esac)" "$(if [[ "$result_grade" == FAIL ]]; then echo 1; else echo 0; fi)" "$(jq -cn --arg grade "$result_grade" --arg health "$health" --arg info "$info" --arg result "$summary" --arg log "$log" --argjson realloc "$realloc" --argjson pending "$pending" --argjson uncorrect "$uncorrect" --argjson crc "$crc" --argjson rc "$final_long_rc" --argjson initial "$initial_long_rc" --argjson destructive "$destructive_needed" '{event_type:"disk_report",result_grade:$grade,smart_health:$health,information:$info,result:$result,log_path:$log,reallocated:$realloc,pending:$pending,uncorrectable:$uncorrect,crc_errors:$crc,final_long_exit_code:$rc,initial_long_exit_code:$initial,destructive_test:($destructive!=0)}')" || true
   step_finish 10 "Protokoll abschließen und Endbericht senden" "Lokales Protokoll abgeschlossen; vollständige Information Section und Kurzbewertung an MQTT übergeben." "$log"
 
   clear_state "$serial"
@@ -901,7 +911,7 @@ if [[ -f "$RUN_MARKER" ]]; then
 Vorheriger Lauf wurde nicht sauber abgeschlossen oder der Pi/das USB-Gerät verlor unerwartet Strom.
 Persistenter State/Checkpoint wird beim neuen Lauf berücksichtigt.
 Letzter Marker:
-$previous" || true
+$previous" warning 0 "$(jq -cn --arg marker "$previous" '{event_type:"unclean_run",previous_marker:$marker}')" || true
 fi
 
 cat > "$RUN_MARKER" <<EOF_MARKER
@@ -926,7 +936,7 @@ Modus: $MODE
 Step-System: $TOTAL_STEPS Schritte pro Platte
 Stündliche Fortschrittsmeldungen: aktiv
 Disconnect-Wartezeit: ${DISCONNECT_GRACE_SECONDS}s
-Chunk-Größe Schreib/Lesetest: ${CHUNK_MIB} MiB" || true
+Chunk-Größe Schreib/Lesetest: ${CHUNK_MIB} MiB" info 0 "$(jq -cn --argjson progress "$PROGRESS_INTERVAL_SECONDS" --argjson grace "$DISCONNECT_GRACE_SECONDS" --argjson chunk "$CHUNK_MIB" '{event_type:"run_started",progress_interval_seconds:$progress,disconnect_grace_seconds:$grace,chunk_mib:$chunk}')" || true
 
 echo "Discovered $TARGET_COUNT USB disk(s) for this run:"
 for serial in "${TARGET_SERIALS[@]}"; do
@@ -948,15 +958,20 @@ for serial in "${TARGET_SERIALS[@]}"; do
   else
     fail_count=$((fail_count + 1))
     mqtt_send "$(context_prefix)
-Platte konnte nicht vollständig abgeschlossen werden. State/Checkpoint bleibt für Wiederanlauf erhalten." || true
+Platte konnte nicht vollständig abgeschlossen werden. State/Checkpoint bleibt für Wiederanlauf erhalten." error 1 '{"event_type":"disk_incomplete"}' || true
   fi
 done
 
+CURRENT_SERIAL=""
+CURRENT_MODEL=""
+CURRENT_DISK_INDEX=0
+CURRENT_STEP=0
+CURRENT_STEP_NAME="run_finished"
 mqtt_send "Disk-Test Gesamtlauf abgeschlossen
 Platten gesamt: $TARGET_COUNT
 Erfolgreich abgeschlossen: $success_count
 Nicht vollständig abgeschlossen: $fail_count
-Logs: $LOGDIR" || true
+Logs: $LOGDIR" "$(if (( fail_count == 0 )); then echo success; else echo error; fi)" "$(if (( fail_count == 0 )); then echo 0; else echo 1; fi)" "$(jq -cn --argjson success "$success_count" --argjson failed "$fail_count" --arg log "$LOGDIR" '{event_type:"run_finished",success_count:$success,failed_count:$failed,log_path:$log}')" || true
 
 if (( fail_count == 0 )); then
   NORMAL_EXIT=1

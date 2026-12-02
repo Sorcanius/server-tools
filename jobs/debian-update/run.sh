@@ -17,7 +17,7 @@ fail() {
     err=$(tr '\n' ' ' < "$errorfile" | sed -E 's/[[:space:]]+/ /g' | cut -c1-4000)
     [[ -n "$err" ]] || err="Command failed: $step"
     echo "debian-update: $step failed (rc=$rc): $err" >&2
-    mqtt_publish_both "debianupdate" "failure" "error" "debian-update"         "Upgrade fehlgeschlagen" "$rc" "$err"         "$(jq -cn --arg step "$step" --arg error "$err" '{step:$step,error:$error}')"
+    mqtt_publish_event "error" "debian-update"         "Upgrade fehlgeschlagen" "$rc"         "$(jq -cn --arg step "$step" --arg error "$err" '{step:$step,error:$error}')"
     exit "$rc"
 }
 
@@ -41,4 +41,4 @@ run_step "apt autoremove -y" apt autoremove -y
 
 message="Upgrade erfolgreich"
 echo "debian-update: $message"
-mqtt_publish_both "debianupdate" "success" "success" "debian-update" "$message" 0 "" '{"updated":true}'
+mqtt_publish_event "success" "debian-update" "$message" 0 '{"updated":true}'

@@ -1,8 +1,3 @@
 # lib
 
-Gemeinsam verwendbare Funktionen für server-tools.
-
-- mqtt.sh – neues MQTT-Schema plus Legacy-Dual-Publishing während der Migration.
-- send2mqtt-legacy.sh – stdin-kompatibler Übergangshelfer für bestehende Tools.
-
-Beide Publish-Pfade verwenden denselben Satz Verbindungsdaten (MQTT_HOST, MQTT_PORT, MQTT_USER, MQTT_PASSWORD) ausschließlich lokal unter /etc/server-tools/credentials/mqtt.env. Die beiden Topic- und Payload-Schemata bleiben unverändert.
+`mqtt.sh` erzeugt MQTT-Ereignisse (Schema 2) und den expliziten Datenbankvertrag `db` (Version 1). `mqtt_build_event` erzeugt den vollständigen Payload; `mqtt_publish_prepared` liefert den tatsächlichen Publish-Status für persistente Queues. `mqtt_publish_event` ist der Best-effort-Pfad für reguläre Jobs. Siehe Haupt-README. Zugangsdaten bleiben lokal in `/etc/server-tools/credentials/mqtt.env`.
