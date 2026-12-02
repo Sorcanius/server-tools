@@ -19,8 +19,12 @@ fi
 install -d -o root -g root -m 700     /etc/server-tools/config     /etc/server-tools/scheduler     /var/lib/server-tools/scheduler     /var/lib/server-tools/scheduler/jobs     /var/log/server-tools/jobs     /run/server-tools/locks
 install -d -o root -g root -m 755 /var/lib/server-tools/projects
 
-if [[ ! -e /etc/server-tools/config/sync.conf ]]; then
-    (umask 077; set -o noclobber; sed '/^[a-z]/s/^/# /' "$repo/config/sync.conf" > /etc/server-tools/config/sync.conf)
+# Bootstrap configuration lifecycle uses the common library; the independent
+# installed launcher still reads its settings without depending on the checkout.
+if ! /usr/bin/python3 -I "$repo/lib/config.py" sync \
+    --defaults "$repo/config/sync.conf" \
+    --local /etc/server-tools/config/sync.conf --gid 0 --mode 600; then
+    echo "server-tools: sync.conf reconciliation failed; leaving independent jobs available" >&2
 fi
 
 /usr/bin/python3 -I "$repo/bootstrap/sync-env.py"

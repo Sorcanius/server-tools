@@ -157,3 +157,10 @@ python3 tests/config.py
 ```
 
 Die Dateisystemtests benötigen root und verwenden ein temporäres Verzeichnis unter /root. Ohne root werden sie übersprungen.
+
+
+### Migration sync.conf – erster Teilschritt
+
+Der Dispatcher verwendet für die automatische Pflege von `/etc/server-tools/config/sync.conf` nun die gemeinsame Bibliothek mit der zentralen Vorlage `config/sync.conf`, root:root und Modus 0600. Vorhandene lokale aktive Werte und Kommentare bleiben erhalten; neue Schlüssel werden auskommentiert ergänzt, entfernte aktive Schlüssel gekennzeichnet und Änderungen gesichert. Fehler bei der Dateipflege werden lokal gemeldet und brechen nicht allein deshalb unabhängige Jobs ab.
+
+**Noch offen:** Laufzeit-Auswertung durch den separat installierten Launcher. Dessen bisheriger eigenständiger Parser, einschließlich seines bisherigen Fallback-Verhaltens, bleibt in diesem Teilschritt unverändert. Der Launcher muss auch ohne funktionierenden Checkout synchronisieren können. Die endgültige Auswertung benötigt deshalb eine explizit installierte, vom Checkout unabhängige Lösung und eine gesonderte Prüfung des Wiederherstellungspfads. Keine automatische Launcher-Aktualisierung. MQTT-Fehlermeldungen für Konfigurationsfehler sind ebenfalls noch nicht angeschlossen.
