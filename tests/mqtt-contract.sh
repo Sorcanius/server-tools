@@ -17,7 +17,7 @@ check() {
        .db.system_hostname == "test" and .db.system_ip == null and
        .db.system_timestamp_utc == .system.timestamp_utc and
        .db.service_name == $service and .service.name == $service and
-       .details.category == $category and .db.details_category == $category and .db.details_exit_code == $rc and
+       .db.details_category == $category and .db.details_exit_code == $rc and
        .db.details_message == "Test"' <<< "$payload" >/dev/null
     jq -e "$assertion" <<< "$payload" >/dev/null
     local expected_topic="home/device/server-tools/$service/$category/test.local"
@@ -29,7 +29,7 @@ check() {
     mqtt_publish_prepared "$payload"
     printf 'OK %s (%s)\n' "$service" "$category"
 }
-check heartbeat info 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
+check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
  '.db.details_uptime_seconds == 123 and .db.details_interval_seconds == 300 and .details.future.x == 1 and (.db | has("details_future") | not)'
 check debian-update success 0 '{"updated":true}' '.db.details_updated == true'
 check debian-update error 100 '{"step":"apt update","error":"test"}' '.db.details_step == "apt update" and .db.details_error == "test"'
@@ -58,20 +58,11 @@ if mqtt_publish_prepared "$payload"; then exit 1; fi
 mqtt_publish_event info heartbeat Test
 [[ $(mqtt_topic pihole-dns2mqtt info 02-PiHole) == home/device/server-tools/pihole-dns2mqtt/info/02-PiHole ]]
 for invalid in 'test/+' 'test/#' 'test/other' ''; do
-    if mqtt_topic heartbeat info "$invalid" >/dev/null; then exit 1; fi
+    if mqtt_topic heartbeat heartbeat "$invalid" >/dev/null; then exit 1; fi
 done
 if mqtt_topic 'bad/service' info test.local >/dev/null; then exit 1; fi
 if mqtt_topic heartbeat invalid test.local >/dev/null; then exit 1; fi
-# All supported categories must work in the topic and event envelope.
-for category in debug info success warning error critical unknown; do
-    check heartbeat "$category" 0 '{}' '.details.category == .db.details_category'
-done
-# The former heartbeat category is invalid, even for the heartbeat service.
-if mqtt_topic heartbeat heartbeat test.local >/dev/null; then exit 1; fi
-if mqtt_build_event heartbeat heartbeat Test 0 '{}' >/dev/null 2>&1; then exit 1; fi
-
 _mqtt_pub() { echo 'Unexpected publish' >&2; return 0; }
 if mqtt_publish_prepared "$(jq -c '.service.name = "bad/service"' <<< "$payload")"; then exit 1; fi
 if mqtt_publish_prepared "$(jq -c '.system.fqdn = null' <<< "$payload")"; then exit 1; fi
-if mqtt_publish_prepared "$(jq -c '.details.category = "heartbeat" | .db.details_category = "heartbeat"' <<< "$payload")"; then exit 1; fi
 echo 'All MQTT contract tests passed (no network or disk operations).'

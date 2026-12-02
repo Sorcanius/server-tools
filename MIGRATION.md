@@ -23,5 +23,3 @@ Erst danach können kontrolliert entfernt werden:
 - alte projektspezifische Zomboid-Helfer unter /mnt/steamcmd, soweit vollständig ersetzt.
 
 Die Bereinigung soll als eigener Migrationsschritt mit Bestandsprüfung/Dry-Run umgesetzt werden; sie ist noch nicht aktiv.
-
-- Heartbeat-Kategorienumstellung: `home/device/server-tools/heartbeat/info/<fqdn>` ersetzt `heartbeat/heartbeat/<fqdn>`; auch `details.category` und `db.details_category` lauten nun `info`. Spezifische Node-RED-Filter und Broker-ACLs prüfen. Bestehende Daten behalten ihre historische Kategorie. `debug` ist als neue Kategorie zulässig.
