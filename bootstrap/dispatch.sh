@@ -24,6 +24,10 @@ if [[ ! -e /etc/server-tools/config/sync.conf ]]; then
 fi
 
 /usr/bin/python3 -I "$repo/bootstrap/sync-env.py"
+# Optional monitoring config must not prevent unrelated jobs from running.
+if ! /usr/bin/python3 -I "$repo/lib/system-monitor-config.py" sync; then
+    echo "server-tools: system-monitor configuration sync failed" >&2
+fi
 
 groups=/etc/server-tools/scheduler/scheduler-groups.conf
 if [[ ! -e "$groups" ]]; then
