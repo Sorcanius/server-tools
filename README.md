@@ -114,6 +114,10 @@ server-tools verwendet Least Privilege:
 - Anwendungsdienste mit eigenem Servicekonto behalten dieses Konto. Project Zomboid läuft deshalb weiterhin als steam; nur die dafür erforderlichen Start-/Konfigurationsdateien werden root:steam 750/640 freigegeben.
 - Die Rechte werden zentral durch bootstrap/apply-permissions.sh nach dem Sync erneut durchgesetzt. Die .git-Metadaten des lokalen Checkouts sind root-only.
 
+## Konfigurationsstandard
+
+Der verbindliche Soll-Standard für lokale Konfigurationen, Standardwerte, automatische Dateipflege, Backups, Validierung und Fehlermeldungen steht unter [docs/configuration-standard.md](docs/configuration-standard.md). Die Migration der bisherigen Mechanismen auf diesen Standard steht noch aus; die folgenden Abschnitte beschreiben den bisherigen Implementierungsstand.
+
 ## Scheduler-Grundsätze
 
 Cron startet nur den server-tools-Framework-Launcher. Fachliche Jobs werden nicht dauerhaft als eigene Cron-Einträge gepflegt.

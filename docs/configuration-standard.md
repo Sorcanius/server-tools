@@ -1,0 +1,135 @@
+# Verbindlicher Konfigurationsstandard für server-tools
+
+Beschlossen am 02.12.2026. Dieser Standard gilt für neue und bestehende automatisch verwaltete lokale Konfigurationen. Die bestehenden Implementierungen werden in einem gesonderten Migrationsschritt daran angepasst. Die Dokumentation beschreibt die Soll-Architektur, nicht bereits vollständig umgesetztes Verhalten.
+
+## Geltungsbereich und Verantwortlichkeiten
+
+- Das Git-Repository ist die alleinige Quelle der zentralen Standardwerte und der gültigen Konfigurationsparameter.
+- Gerätespezifische Abweichungen liegen ausschließlich unter `/etc/server-tools/`, außerhalb des Checkouts. Sie werden niemals nach Git übertragen.
+- Gerätespezifisch variable betriebliche Einstellungen sollen lokal konfigurierbar sein, etwa Schwellwerte, Zeitpläne, Timeouts und Pfade. Welche Parameter eine Komponente konkret anbietet, wird gesondert festgelegt. Stabile Schnittstellen wie MQTT-Topic-Struktur, Payload- und Datenbankvertrag sind keine beliebigen lokalen Overrides.
+- Zugangsdaten sind ausschließlich lokal zu speichern; es gibt keine echten geheimen Standardwerte im Repo. Neue Scheduler-Gruppen sind ohne explizites lokales Opt-in deaktiviert. Bootstrap-Authentifizierung und Schlüsselmaterial behalten ihre besonderen Sicherheitsanforderungen.
+- Eine gemeinsame Synchronisierungsroutine soll die Dateipflege für alle verwalteten Konfigurationen übernehmen. Fachliche Validierung und Verwendung bleiben Aufgabe der jeweiligen Komponente.
+
+## 1. Standardwerte auskommentiert hinterlegen
+
+Bei der erstmaligen Erstellung einer lokalen Datei werden sämtliche aktuell im Repo definierten Parameter mit ihren zum Erstellungszeitpunkt gültigen Standardwerten auskommentiert eingetragen. Fehlt die Datei oder wurde sie gelöscht, wird sie beim nächsten Konfigurationsabgleich aus der dann aktuellen zentralen Vorlage neu erstellt. Ein altes Backup ist dabei keine Standardwertquelle.
+
+Aktive Zeilen sind bewusste lokale Overrides. Kommentare sind lediglich Beispiele und wirken sich nicht auf die Laufzeit aus. Pflichtparameter ohne sinnvollen Standard erhalten einen dokumentierten Platzhalter oder keinen nutzbaren Wert; fehlende Pflichtwerte sind bei der Nutzung zu validieren.
+
+## 2. Fehlende Parameter ergänzen
+
+Neue oder lokal fehlende Parameter werden automatisch auskommentiert mit dem zum Ergänzungszeitpunkt aktuellen zentralen Standardwert ergänzt. Bereits vorhandene aktive oder regulär auskommentierte Parameter bleiben unverändert. Bestehende Zeilen werden nicht umsortiert. Fehlende Parameter können am Dateiende ergänzt werden.
+
+## 3. Bestehende Kommentare nicht aktualisieren
+
+Ändert sich ein zentraler Standardwert, werden vorhandene lokale Kommentarzeilen nicht aktualisiert. Auch Kommentare zu entfernten Parametern bleiben unverändert. Der zur Laufzeit wirksame Standard stammt stets aus dem aktuellen Repository-Stand, nicht aus einem lokalen Kommentar.
+
+Der Dateikopf neu erstellter Dateien weist auf diese Semantik hin, beispielsweise:
+
+```ini
+# Commented values reflect the defaults at the time of insertion.
+# Current defaults are always read from the repository.
+# Active assignments override repository defaults.
+```
+
+Beispiel (symbolischer Parametername):
+
+| Zustand | Zentral | Lokal | Wirksam |
+| --- | --- | --- | --- |
+| Erstmalige Erstellung | 300 | `# heartbeat.interval=300` | 300 |
+| Zentral geändert | 200 | `# heartbeat.interval=300` | 200 |
+| Lokaler Override | 200 | `heartbeat.interval=400` | 400 |
+| Datei gelöscht und neu erzeugt | 200 | `# heartbeat.interval=200` | 200 |
+
+## 4. Entfernte Parameter kennzeichnen
+
+Nicht mehr zentral definierte aktive Parameter werden auskommentiert und mit `# DEPRECATED:` gekennzeichnet. Der vorherige Wert bleibt erhalten. Bereits auskommentierte Zeilen bleiben unverändert; keine bestehende Einstellung wird gelöscht.
+
+```ini
+# DEPRECATED: heartbeat.old_timeout=60
+```
+
+Ein später wieder eingeführter Parameter darf nicht automatisch als alter lokaler Override reaktiviert werden.
+
+## 5. Backup vor automatischen Änderungen
+
+Pro lokaler Konfigurationsdatei gibt es genau eine Backup-Generation der vorherigen Version. Sie wird ausschließlich vor einer tatsächlichen automatischen Inhaltsänderung einer bereits vorhandenen Datei erneuert. Bei unveränderten Dateien und erstmaliger Erstellung wird kein Backup erzeugt.
+
+Beispiel: `/etc/server-tools/jobs/.backups/system-monitor.conf.bak`. Backups sind mindestens so restriktiv zu schützen wie die Originaldatei; insbesondere Sicherungen von Zugangsdaten dürfen nicht allgemein lesbar sein. Es erfolgt kein automatisches Wiederherstellen eines Backups bei einer absichtlich gelöschten Datei.
+
+## 6. Atomare Dateierstellung und -änderung
+
+Automatisch verwaltete Dateien werden atomar erstellt oder ersetzt. Die neue Datei wird vollständig in einer temporären Datei im selben Dateisystem geschrieben, geprüft und mit den vorgesehenen Besitzern und Berechtigungen versehen. Vor dem Austausch wird bei einer bestehenden Datei das Backup erstellt. Zwischenzeitliche Änderungen sind vor dem Austausch zu prüfen; eine erkannte gleichzeitige Änderung führt nicht zum Überschreiben des neuen lokalen Inhalts.
+
+Unveränderte Dateien werden nicht neu geschrieben. Die Verarbeitung erfolgt nach Least Privilege; die Synchronisierung darf keine unsicheren Pfade oder unzulässigen Berechtigungen akzeptieren.
+
+## 7. Wirksame Konfiguration und Validierung
+
+| Situation | Verhalten |
+| --- | --- |
+| Kein aktiver lokaler Parameter | Aktuellen zentralen Standard verwenden |
+| Aktiver gültiger lokaler Parameter | Lokalen Wert verwenden |
+| Lokale Datei fehlt | Zentralen Standard verwenden und lokale Datei beim Abgleich erstellen |
+| Zentral nicht mehr definierter aktiver Parameter | Gemäß Punkt 4 auskommentieren; nicht als Override verwenden |
+| Ungültiger aktiver Wert | Konfigurationsfehler melden; kein stiller Rückfall |
+| Mehrfach aktiv definierter Parameter | Konfigurationsfehler melden |
+| Leerer aktiver Wert | Nach erwartetem Datentyp und Pflichtstatus validieren |
+
+Die Synchronisierung korrigiert ungültige lokale Werte nicht eigenmächtig. Die fachliche Validierung prüft insbesondere Datentypen, Wertebereiche, Pflichtfelder und Abhängigkeiten zwischen Parametern. Ein Konfigurationsfehler beeinträchtigt die betroffene Komponente und ihre tatsächlichen Abhängigkeiten, nicht unnötig unabhängige Jobs oder Dienste.
+
+## Einheitliche Konfigurationsfehlermeldungen
+
+Konfigurationsfehler werden lokal geloggt und, sofern die MQTT-Verbindung verwendbar ist, einmal pro Fehlerereignis über die bestehende Ereignisschnittstelle der betroffenen Komponente mit Kategorie `error` gemeldet. Die strukturierte Meldung enthält den stabilen Fehlercode, die betroffene Datei, soweit bekannt die Zeilennummer und den Parameternamen, die erwartete Einstellung und die tatsächliche Aktion. Nicht verfügbare Angaben werden weggelassen oder mit null gekennzeichnet. Es werden ausschließlich tatsächlich bekannte Angaben gemeldet.
+
+| Fehlercode | Bedeutung |
+| --- | --- |
+| CONFIG_INVALID_VALUE | Ungültiger Parameterwert |
+| CONFIG_MISSING_VALUE | Notwendiger Wert fehlt |
+| CONFIG_DUPLICATE_KEY | Parameter mehrfach aktiv definiert |
+| CONFIG_INVALID_SYNTAX | Ungültiges Dateiformat |
+| CONFIG_READ_FAILED | Konfiguration nicht lesbar |
+| CONFIG_CONFLICT | Widersprüchliche Einstellungen |
+| CONFIG_SYNC_FAILED | Automatische Konfigurationspflege fehlgeschlagen |
+
+Beispiel für einen nicht vertraulichen RAM-Schwellwert:
+
+```text
+ERROR [system-monitor] CONFIG_INVALID_VALUE
+File: /etc/server-tools/jobs/system-monitor.conf
+Line: 12
+Parameter: ram_used_percent.warning
+Value: 150
+Expected: numeric value between 0 and 100
+Action: Job aborted
+```
+
+MQTT-Topic: `home/device/server-tools/system-monitor/error/201-DevContainer`.
+
+Gekürzter Beispielpayload (der vollständige Event-Envelope wird weiterhin durch die gemeinsame MQTT-Bibliothek erzeugt):
+
+```json
+{
+  "service": {
+    "name": "system-monitor"
+  },
+  "details": {
+    "category": "error",
+    "message": "Invalid configuration value",
+    "exit_code": 1,
+    "error_code": "CONFIG_INVALID_VALUE",
+    "config_file": "/etc/server-tools/jobs/system-monitor.conf",
+    "config_line": 12,
+    "config_parameter": "ram_used_percent.warning",
+    "config_value": 150,
+    "expected": "Numeric value between 0 and 100",
+    "action": "job_aborted"
+  }
+}
+```
+
+Passwörter, Tokens, private Schlüssel und andere vertrauliche Werte dürfen weder in Logs noch in MQTT oder der Datenbank erscheinen. Fehlerhafte Eingabezeilen und Parser-Ausnahmen sind vor dem Logging entsprechend zu behandeln. Wenn MQTT selbst nicht verwendbar ist, ist die lokale Logmeldung der Rückfallweg. Keine rekursive MQTT-Fehlermeldung. Datenbankfelder bleiben ausdrücklich über den bestehenden `payload.db`-Vertrag freigegeben.
+
+## Umsetzung und Migration
+
+Dieser Standard ersetzt langfristig die unterschiedlichen bisherigen Synchronisierungsverfahren. Vor der Migration werden die bestehenden Verbraucher und Berechtigungen pro Datei geprüft. Bestehende gültige aktive Overrides bleiben erhalten; neue Gruppen bleiben ohne Opt-in deaktiviert. Die Migration einschließlich gemeinsamer Implementierung, Offline-Tests und kontrollierter Prüfung auf dem DevContainer ist noch offen.
+
