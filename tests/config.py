@@ -70,6 +70,25 @@ class LogicTests(unittest.TestCase):
                 cfg.reconcile('x=1\n', text)
 
 
+    def test_launcher_defaults_and_overrides(self):
+        self.assertEqual(cfg.launcher_values(cfg.LAUNCHER_DEFAULTS, '# interval_seconds=10\n',
+                                            'defaults', 'local'), (3600, 300, 120))
+        self.assertEqual(cfg.launcher_values(cfg.LAUNCHER_DEFAULTS, 'interval_seconds="20" # local\n',
+                                            'defaults', 'local'), (20, 300, 120))
+
+    def test_launcher_invalid_no_fallback(self):
+        for bad in ('interval_seconds=0', 'interval_seconds=1000000',
+                    'interval_seconds=abc', 'interval_seconds=',
+                    'interval_seconds=1\ninterval_seconds=2'):
+            with self.subTest(bad=bad), self.assertRaises(cfg.ConfigError):
+                cfg.launcher_values(cfg.LAUNCHER_DEFAULTS, bad, 'defaults', 'local')
+
+    def test_launcher_missing_central_parameter(self):
+        with self.assertRaises(cfg.ConfigError) as error:
+            cfg.launcher_values('interval_seconds=300\n', '', 'defaults', 'local')
+        self.assertEqual(error.exception.code, 'CONFIG_MISSING_VALUE')
+
+
 @unittest.skipUnless(os.geteuid() == 0, 'Root required for secure filesystem tests')
 class FilesystemTests(unittest.TestCase):
     def setUp(self):
@@ -112,6 +131,26 @@ class FilesystemTests(unittest.TestCase):
         with self.assertRaises(cfg.ConfigError):
             cfg.sync(self.defaults, self.local, 0, 0o600)
         self.assertEqual(self.local.read_text(), 'x=2\n')
+
+    def test_launcher_recovery_without_checkout(self):
+        self.defaults.unlink()
+        self.local.write_text('retry_seconds=60\n')
+        self.local.chmod(0o600)
+        values, diagnostic = cfg.launcher_settings(self.defaults, self.local)
+        self.assertEqual(values, (3600, 60, 120))
+        self.assertEqual(diagnostic['action'], 'using_recovery_defaults')
+        self.local.write_text('retry_seconds=0\n')
+        with self.assertRaises(cfg.ConfigError):
+            cfg.launcher_settings(self.defaults, self.local)
+
+    def test_launcher_current_defaults_and_local_validation(self):
+        self.defaults.write_text(cfg.LAUNCHER_DEFAULTS.replace('3600', '1800'))
+        self.local.write_text('# interval_seconds=3600\nnetwork_timeout_seconds=90\n')
+        self.local.chmod(0o600)
+        self.assertEqual(cfg.launcher_settings(self.defaults, self.local), ((1800, 300, 90), None))
+        self.defaults.write_text(cfg.LAUNCHER_DEFAULTS.replace('3600', 'invalid'))
+        with self.assertRaises(cfg.ConfigError):
+            cfg.launcher_settings(self.defaults, self.local)
 
     def test_concurrent_edit_detection(self):
         cfg.sync(self.defaults, self.local, 0, 0o600)

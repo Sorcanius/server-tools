@@ -286,9 +286,46 @@ def sync(defaults, target, gid, mode=0o640):
         raise ConfigError('CONFIG_SYNC_FAILED', target) from None
 
 
+# Bootstrap recovery defaults, deliberately independent of the checkout.
+LAUNCHER_DEFAULTS = 'interval_seconds=3600\nretry_seconds=300\nnetwork_timeout_seconds=120\n'
+LAUNCHER_KEYS = ('interval_seconds', 'retry_seconds', 'network_timeout_seconds')
+
+
+def launcher_values(defaults, local, defaults_path, local_path):
+    central = parse(defaults, defaults_path)
+    overrides = parse(local, local_path, allowed=central)
+    merged = dict(central, **overrides)
+    for key in LAUNCHER_KEYS:
+        if key not in central:
+            raise ConfigError('CONFIG_MISSING_VALUE', defaults_path, key=key)
+        for values, source, content in ((central, defaults_path, defaults),
+                                        (overrides, local_path, local)):
+            if key not in values:
+                continue
+            if not re.fullmatch(r'[1-9][0-9]{0,5}', values[key]):
+                line = next(n for n, k, _ in assignments(content, source) if k == key)
+                raise ConfigError('CONFIG_INVALID_VALUE', source, line, key,
+                                  'Integer between 1 and 999999 seconds')
+    return tuple(int(merged[key]) for key in LAUNCHER_KEYS)
+
+
+def launcher_settings(defaults, target):
+    """Use current central defaults, or explicit recovery defaults if unreadable."""
+    diagnostic = None
+    try:
+        central, _ = read_secure(defaults)
+    except ConfigError as exc:
+        if exc.code != 'CONFIG_READ_FAILED':
+            raise
+        central = LAUNCHER_DEFAULTS
+        diagnostic = exc.details('using_recovery_defaults')
+    local, _ = read_secure(target, optional=True, gid=0, mode=0o600)
+    return launcher_values(central, local or '', defaults, target), diagnostic
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['read', 'sync'])
+    parser.add_argument('action', choices=['read', 'sync', 'launcher-settings'])
     parser.add_argument('--defaults', required=True, type=Path)
     parser.add_argument('--local', required=True, type=Path)
     parser.add_argument('--gid', type=int)
@@ -299,6 +336,11 @@ def main():
             if args.gid is None:
                 parser.error('--gid required for sync')
             print(sync(args.defaults, args.local, args.gid, int(args.mode, 8)))
+        elif args.action == 'launcher-settings':
+            values, diagnostic = launcher_settings(args.defaults, args.local)
+            if diagnostic:
+                print(json.dumps(diagnostic), file=sys.stderr)
+            print('\t'.join(map(str, values)))
         else:
             central, _ = read_secure(args.defaults)
             local, _ = read_secure(args.local, optional=True, gid=args.gid,

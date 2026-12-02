@@ -22,6 +22,7 @@ repo_for(){
 }
 
 readonly account=server-tools launcher=/usr/local/sbin/server-tools-launcher
+readonly config_dir=/usr/local/lib/server-tools
 die(){ echo "server-tools: $*" >&2; exit 1; }
 require_root(){ [[ $EUID == 0 ]] || die "Root required"; }
 safe_path(){
@@ -48,7 +49,7 @@ check_local(){
 }
 install_base(){
  local p missing=()
- for p in git curl jq mosquitto-clients cron util-linux ca-certificates openssh-client; do
+ for p in git curl jq mosquitto-clients cron util-linux ca-certificates openssh-client python3; do
   [[ $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || true) == installed ]] || missing+=("$p")
  done
  if (( ${#missing[@]} )); then apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"; fi
@@ -170,17 +171,35 @@ change_auth(){
 update_launcher(){
  require_root
  check_local
- [[ -f "$target/bootstrap/server-tools-launcher.sh" && ! -L "$target/bootstrap/server-tools-launcher.sh" ]] || die "Launcher source unavailable"
  install -d -o root -g root -m 755 /run/server-tools
  install -d -o root -g root -m 700 /run/server-tools/locks
- local tmp
- tmp=$(mktemp /usr/local/sbin/.server-tools-launcher.XXXXXX)
- install -o root -g root -m 700 "$target/bootstrap/server-tools-launcher.sh" "$tmp"
  (
   flock -x 9
-  mv -T -- "$tmp" "$launcher"
- ) 9>/run/server-tools/locks/launcher.lock
- echo "Launcher updated: $launcher"
+  flock -s 8
+  safe_checkout
+  [[ -f "$target/bootstrap/server-tools-launcher.sh" && -f "$target/lib/config.py" ]] || die "Launcher sources unavailable"
+  safe_path /usr/local/lib
+  if [[ -e "$config_dir" || -L "$config_dir" ]]; then
+   safe_path "$config_dir"
+   [[ -d "$config_dir" ]] || die "Invalid installed library directory"
+  fi
+  install -d -o root -g root -m 700 "$config_dir"
+  if [[ -e "$config_dir/config.py" || -L "$config_dir/config.py" ]]; then
+   safe_path "$config_dir/config.py"
+   [[ -f "$config_dir/config.py" && $(stat -c %h "$config_dir/config.py") == 1 ]] || die "Invalid installed library"
+  fi
+  /usr/bin/bash -n "$target/bootstrap/server-tools-launcher.sh"
+  /usr/bin/python3 -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$target/lib/config.py"
+  tmp_launcher=$(mktemp /usr/local/sbin/.server-tools-launcher.XXXXXX)
+  tmp_library=$(mktemp "$config_dir/.config.XXXXXX")
+  trap 'rm -f -- "$tmp_launcher" "$tmp_library"' EXIT
+  install -o root -g root -m 600 "$target/lib/config.py" "$tmp_library"
+  install -o root -g root -m 700 "$target/bootstrap/server-tools-launcher.sh" "$tmp_launcher"
+  # Publish the compatible helper first; both replacements are atomic.
+  mv -fT -- "$tmp_library" "$config_dir/config.py"
+  mv -fT -- "$tmp_launcher" "$launcher"
+ ) 9>/run/server-tools/locks/launcher.lock 8<>/run/server-tools/locks/repository.lock
+ echo "Launcher and configuration library updated: $launcher"
 }
 install_all(){
  local mode repo
@@ -201,7 +220,7 @@ install_all(){
  [[ $(git -C "$target" remote get-url origin) == "$repo" ]] || die "Unexpected remote"
  save_auth "$mode"
  if [[ ! -e "$launcher" ]]; then
-  install -o root -g root -m 700 "$target/bootstrap/server-tools-launcher.sh" "$launcher"
+  update_launcher
  fi
  "$launcher" --sync-now
  install -d -m 755 /etc/cron.d
@@ -215,7 +234,9 @@ case "${1:-help}" in
  auth) change_auth "${2:-}" ;;
  launcher-update) update_launcher ;;
  sync) require_root; "$launcher" --sync-now ;;
+ repair-sync) require_root; "$launcher" --repair-sync ;;
+ check-config) require_root; "$launcher" --check-config ;;
  status) git -c safe.directory="$target" -C "$target" status --short --branch; git -C "$target" -c safe.directory="$target" log -1 --oneline ;;
- help|-h|--help) echo "Usage: $0 {install|auto|sync|launcher-update|status|help|auth https|auth ssh}" ;;
+ help|-h|--help) echo "Usage: $0 {install|auto|sync|repair-sync|check-config|launcher-update|status|help|auth https|auth ssh}" ;;
  *) die "Unknown action" ;;
 esac

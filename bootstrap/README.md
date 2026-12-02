@@ -56,3 +56,17 @@ tail -n 50 /var/log/server-tools/launcher.log
 - apply-permissions.sh: setzt und verifiziert nach jedem Sync die lokalen Least-Privilege-Dateirechte.
 
 Der Launcher wird nicht automatisch selbst aktualisiert. GitHub und der Repository-Schreibzugriff sind bewusst Vertrauensinstanzen; keine manuelle Commit-Signatur erforderlich. Vor der ersten Aktualisierung auf diese Version den bestehenden Checkout und seine Eltern auf Root-Eigentum und fehlende Gruppen-/Fremdschreibrechte prüfen. Nach einer Änderung des versionierten Launchers erfolgt die bewusste Aktualisierung mit `manage-server-tools.sh launcher-update`. Der Dispatcher ergänzt fehlende Scheduler-Gruppen lokal deaktiviert, gleicht alle ENV-Vorlagen ab, erzwingt die Berechtigungsrichtlinie und ruft den zentralen Scheduler auf. Logrotation und Vorlagenabgleich für andere Dateiformate bleiben noch offen.
+
+
+## Sync-Konfiguration und Launcher-Aktualisierung
+
+Der installierte Launcher nutzt eine unabhängig installierte Kopie der gemeinsamen Konfigurationsbibliothek. Nach einer Änderung des Launchers oder der Bibliothek:
+
+```bash
+bash /opt/server-tools/bootstrap/manage-server-tools.sh sync
+bash /opt/server-tools/bootstrap/manage-server-tools.sh launcher-update
+bash /opt/server-tools/bootstrap/manage-server-tools.sh check-config
+bash /opt/server-tools/bootstrap/manage-server-tools.sh sync
+```
+
+Wenn die Sync-Konfiguration ungültig ist, kann der bereits aktualisierte Launcher ausdrücklich einmalig mit Wiederherstellungswerten synchronisieren: `/usr/local/sbin/server-tools-launcher --repair-sync`. Dies ändert keine lokalen Overrides und umgeht keine Sicherheits- oder Authentifizierungsprüfungen. Der Launcher wird weiterhin nicht automatisch aktualisiert. Details: [Konfigurationsstandard](../docs/configuration-standard.md).

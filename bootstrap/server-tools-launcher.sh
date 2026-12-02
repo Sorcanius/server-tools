@@ -8,6 +8,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export GIT_SSH_COMMAND='/usr/bin/ssh -F /dev/null -i /etc/server-tools/credentials/github.key -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/server-tools/credentials/github_known_hosts -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=15'
 export GIT_TERMINAL_PROMPT=0
 readonly target=/opt/server-tools
+readonly config_lib=/usr/local/lib/server-tools/config.py
 readonly https_repo=https://github.com/Sorcanius/server-tools.git ssh_repo=git@github.com:Sorcanius/server-tools.git
 readonly auth_file=/etc/server-tools/config/github.conf
 read_auth(){
@@ -68,18 +69,122 @@ if [[ "$mode" == ssh ]]; then
 else
  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
 fi
-setting(){
- local key=$1 fallback=$2 file value
- for file in /etc/server-tools/config/sync.conf "$target/config/sync.conf"; do
-  [[ -f "$file" ]] || continue
-  value=$(awk -F= -v k="$key" '$1==k && $2 ~ /^[0-9]+$/ && NF==2 {v=$2} END {print v}' "$file")
-  if [[ $value =~ ^[1-9][0-9]{0,5}$ ]]; then printf '%s\n' "$value"; return; fi
- done
- printf '%s\n' "$fallback"
+case "${1:-}" in
+ ""|--sync-now|--repair-sync|--check-config) ;;
+ *) die "Unknown launcher argument" ;;
+esac
+config_ok=1
+# A manually requested repair sync deliberately bypasses configuration only,
+# never checkout, ownership, authentication or repository-lock checks.
+if [[ ${1:-} == --repair-sync ]]; then
+ interval=3600 retry=300 network=120
+ echo "server-tools: explicit repair sync; ignoring sync.conf for this invocation" >&2
+else
+ diagnostic=$(mktemp "$state/.config-error.XXXXXX")
+ trap 'rm -f -- "$diagnostic"' EXIT
+ if [[ -e "$config_lib" || -L "$config_lib" ]]; then
+  safe_path "$config_lib"
+  [[ -f "$config_lib" && $(stat -c '%u:%g:%a:%h' "$config_lib") == 0:0:600:1 ]] || die "Unsafe installed configuration library"
+  if settings=$(/usr/bin/python3 -I -B "$config_lib" launcher-settings \
+      --defaults "$target/config/sync.conf" --local /etc/server-tools/config/sync.conf 2>"$diagnostic"); then
+   IFS=
+now=$(date +%s)
+last=$(cat "$state/last-success" 2>/dev/null || echo 0)
+attempt=$(cat "$state/last-attempt" 2>/dev/null || echo 0)
+[[ $last =~ ^[0-9]{1,12}$ ]] || last=0
+[[ $attempt =~ ^[0-9]{1,12}$ ]] || attempt=0
+exec 8<>"$runtime/locks/repository.lock"
+# Only publish via a verified existing checkout, under its shared lock.
+# No MQTT dependency is required to repair a missing checkout.
+if [[ -n ${diagnostic:-} && -s "$diagnostic" && -f "$target/lib/mqtt.sh" ]]; then
+ if flock -n -s 8; then
+  if [[ "$(git -C "$target" remote get-url origin 2>/dev/null || true)" == "$repo" ]]; then
+   while IFS= read -r line; do
+    if jq -e 'type=="object" and (.error_code|type=="string") and (.message|type=="string")' >/dev/null 2>&1 <<< "$line"; then
+     timeout 10 /usr/bin/bash -c 'source "$1"; mqtt_publish_event error server-tools-launcher "$(jq -r .message <<< "$2")" 1 "$2"' _ "$target/lib/mqtt.sh" "$line" 8>&- 9>&- || true
+    fi
+   done < "$diagnostic"
+  fi
+  flock -u 8
+ fi
+fi
+if (( ! config_ok )) && [[ ${1:-} == --sync-now ]]; then
+ die "Configuration invalid; correct sync.conf or use --repair-sync"
+fi
+# A missing checkout needs recovery even if last-success was recent.
+[[ -e "$target" ]] || last=0
+sync_repo(){
+ local stage
+ if [[ -d "$target/.git" && ! -L "$target/.git" ]] &&
+    [[ $(stat -c %u:%g "$target") == 0:0 ]] &&
+    [[ $(git -C "$target" remote get-url origin 2>/dev/null) == "$repo" ]]; then
+  timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never -C "$target" fetch --prune "$repo" +refs/heads/main:refs/remotes/origin/main &&
+  git -C "$target" checkout -f -B main origin/main &&
+  git -C "$target" reset --hard origin/main &&
+  git -C "$target" clean -ffdx || return 1
+ else
+  if [[ -e "$target" ]]; then
+   [[ -d "$target" && -z $(ls -A "$target") ]] || { echo "Unsafe or damaged checkout; manual inspection required" >&2; return 1; }
+   rmdir "$target" || return 1
+  fi
+  stage=$(mktemp -d /opt/.server-tools.XXXXXX) || return 1
+  if ! timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never clone --branch main --single-branch "$repo" "$stage"; then rm -rf -- "$stage"; return 1; fi
+  chmod 755 "$stage"
+  mv -T -- "$stage" "$target" || return 1
+ fi
 }
-interval=$(setting interval_seconds 3600)
-retry=$(setting retry_seconds 300)
-network=$(setting network_timeout_seconds 120)
+if (( config_ok )) && { [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]] || (( now-last >= interval && now-attempt >= retry )); }; then
+ if flock -n -x 8; then
+  printf '%s\n' "$now" > "$state/last-attempt"
+  if sync_repo; then
+   date +%s > "$state/last-success"
+   echo "server-tools: sync successful"
+  else
+   die "Sync failed; retry later"
+  fi
+  flock -u 8
+ elif [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]]; then
+  die "Repository busy"
+ fi
+fi
+[[ -d "$target" ]] || die "Checkout unavailable"
+safe_tree "$target"
+[[ "$(git -C "$target" remote get-url origin)" == "$repo" ]] || die "Unexpected remote"
+[[ -f "$target/bootstrap/dispatch.sh" && -f "$target/bootstrap/apply-permissions.sh" ]] || die "Dispatcher unavailable"
+chown root:root "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
+chmod 755 "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
+flock -n -s 8 || exit 0
+/usr/bin/bash "$target/bootstrap/dispatch.sh" 9>&- || die "Dispatcher failed"
+\t' read -r interval retry network <<< "$settings"
+   if [[ ! $interval =~ ^[1-9][0-9]{0,5}$ || ! $retry =~ ^[1-9][0-9]{0,5}$ || ! $network =~ ^[1-9][0-9]{0,5}$ ]]; then
+    config_ok=0
+   fi
+  else
+   config_ok=0
+  fi
+ else
+  config_ok=0
+  printf '%s\n' '{"category":"error","message":"Installed configuration library missing","exit_code":1,"error_code":"CONFIG_READ_FAILED","config_file":"/usr/local/lib/server-tools/config.py","action":"read_aborted"}' > "$diagnostic"
+ fi
+ # Only emit safe structured diagnostics, not raw Python exceptions.
+ if [[ -s "$diagnostic" ]]; then
+  while IFS= read -r line; do
+   if jq -e 'type=="object" and (.error_code|type=="string")' >/dev/null 2>&1 <<< "$line"; then
+    printf 'server-tools launcher: %s\n' "$line" >&2
+   else
+    echo "server-tools launcher: configuration helper failed (unstructured diagnostic suppressed)" >&2
+   fi
+  done < "$diagnostic"
+ fi
+ if [[ ${1:-} == --check-config ]]; then
+  (( config_ok )) || exit 1
+  printf 'interval_seconds=%s\nretry_seconds=%s\nnetwork_timeout_seconds=%s\n' "$interval" "$retry" "$network"
+  exit 0
+ fi
+ if (( ! config_ok )); then
+  echo "server-tools: invalid sync configuration; automatic Git sync disabled; use --repair-sync for explicit recovery" >&2
+ fi
+fi
 now=$(date +%s)
 last=$(cat "$state/last-success" 2>/dev/null || echo 0)
 attempt=$(cat "$state/last-attempt" 2>/dev/null || echo 0)
