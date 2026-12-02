@@ -60,7 +60,10 @@ if [[ -e "$target" || -L "$target" ]]; then safe_tree "$target"; fi
 install -d -m 755 -o root -g root "$runtime"
 install -d -m 700 -o root -g root "$runtime/locks" "$state"
 exec 9>"$runtime/locks/launcher.lock"
-flock -n 9 || exit 0
+if ! flock -n 9; then
+ [[ ${1:-} == "" ]] && exit 0
+ die "Launcher busy; retry"
+fi
 mode=$(read_auth) || die "Invalid GitHub authentication configuration"
 repo=$(repo_for "$mode")
 if [[ "$mode" == ssh ]]; then
@@ -87,75 +90,7 @@ else
   [[ -f "$config_lib" && $(stat -c '%u:%g:%a:%h' "$config_lib") == 0:0:600:1 ]] || die "Unsafe installed configuration library"
   if settings=$(/usr/bin/python3 -I -B "$config_lib" launcher-settings \
       --defaults "$target/config/sync.conf" --local /etc/server-tools/config/sync.conf 2>"$diagnostic"); then
-   IFS=
-now=$(date +%s)
-last=$(cat "$state/last-success" 2>/dev/null || echo 0)
-attempt=$(cat "$state/last-attempt" 2>/dev/null || echo 0)
-[[ $last =~ ^[0-9]{1,12}$ ]] || last=0
-[[ $attempt =~ ^[0-9]{1,12}$ ]] || attempt=0
-exec 8<>"$runtime/locks/repository.lock"
-# Only publish via a verified existing checkout, under its shared lock.
-# No MQTT dependency is required to repair a missing checkout.
-if [[ -n ${diagnostic:-} && -s "$diagnostic" && -f "$target/lib/mqtt.sh" ]]; then
- if flock -n -s 8; then
-  if [[ "$(git -C "$target" remote get-url origin 2>/dev/null || true)" == "$repo" ]]; then
-   while IFS= read -r line; do
-    if jq -e 'type=="object" and (.error_code|type=="string") and (.message|type=="string")' >/dev/null 2>&1 <<< "$line"; then
-     timeout 10 /usr/bin/bash -c 'source "$1"; mqtt_publish_event error server-tools-launcher "$(jq -r .message <<< "$2")" 1 "$2"' _ "$target/lib/mqtt.sh" "$line" 8>&- 9>&- || true
-    fi
-   done < "$diagnostic"
-  fi
-  flock -u 8
- fi
-fi
-if (( ! config_ok )) && [[ ${1:-} == --sync-now ]]; then
- die "Configuration invalid; correct sync.conf or use --repair-sync"
-fi
-# A missing checkout needs recovery even if last-success was recent.
-[[ -e "$target" ]] || last=0
-sync_repo(){
- local stage
- if [[ -d "$target/.git" && ! -L "$target/.git" ]] &&
-    [[ $(stat -c %u:%g "$target") == 0:0 ]] &&
-    [[ $(git -C "$target" remote get-url origin 2>/dev/null) == "$repo" ]]; then
-  timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never -C "$target" fetch --prune "$repo" +refs/heads/main:refs/remotes/origin/main &&
-  git -C "$target" checkout -f -B main origin/main &&
-  git -C "$target" reset --hard origin/main &&
-  git -C "$target" clean -ffdx || return 1
- else
-  if [[ -e "$target" ]]; then
-   [[ -d "$target" && -z $(ls -A "$target") ]] || { echo "Unsafe or damaged checkout; manual inspection required" >&2; return 1; }
-   rmdir "$target" || return 1
-  fi
-  stage=$(mktemp -d /opt/.server-tools.XXXXXX) || return 1
-  if ! timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never clone --branch main --single-branch "$repo" "$stage"; then rm -rf -- "$stage"; return 1; fi
-  chmod 755 "$stage"
-  mv -T -- "$stage" "$target" || return 1
- fi
-}
-if (( config_ok )) && { [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]] || (( now-last >= interval && now-attempt >= retry )); }; then
- if flock -n -x 8; then
-  printf '%s\n' "$now" > "$state/last-attempt"
-  if sync_repo; then
-   date +%s > "$state/last-success"
-   echo "server-tools: sync successful"
-  else
-   die "Sync failed; retry later"
-  fi
-  flock -u 8
- elif [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]]; then
-  die "Repository busy"
- fi
-fi
-[[ -d "$target" ]] || die "Checkout unavailable"
-safe_tree "$target"
-[[ "$(git -C "$target" remote get-url origin)" == "$repo" ]] || die "Unexpected remote"
-[[ -f "$target/bootstrap/dispatch.sh" && -f "$target/bootstrap/apply-permissions.sh" ]] || die "Dispatcher unavailable"
-chown root:root "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
-chmod 755 "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
-flock -n -s 8 || exit 0
-/usr/bin/bash "$target/bootstrap/dispatch.sh" 9>&- || die "Dispatcher failed"
-\t' read -r interval retry network <<< "$settings"
+   IFS=$'\t' read -r interval retry network <<< "$settings"
    if [[ ! $interval =~ ^[1-9][0-9]{0,5}$ || ! $retry =~ ^[1-9][0-9]{0,5}$ || ! $network =~ ^[1-9][0-9]{0,5}$ ]]; then
     config_ok=0
    fi
