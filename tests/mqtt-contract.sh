@@ -20,6 +20,13 @@ check() {
        .db.details_category == $category and .db.details_exit_code == $rc and
        .db.details_message == "Test"' <<< "$payload" >/dev/null
     jq -e "$assertion" <<< "$payload" >/dev/null
+    local expected_topic="home/device/server-tools/$service/$category/test.local"
+    [[ $(mqtt_topic "$service" "$category" test.local) == "$expected_topic" ]]
+    _mqtt_pub() {
+        [[ "$5" == 1 && "$6" == "$expected_topic" && "$7" == "$payload" ]]
+    }
+    mqtt_publish_prepared "$payload"
+    mqtt_publish_prepared "$payload"
     printf 'OK %s (%s)\n' "$service" "$category"
 }
 check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
@@ -43,10 +50,19 @@ payload=$(mqtt_build_event info heartbeat Test 0 '{}')
 another=$(mqtt_build_event info heartbeat Test 0 '{}')
 [[ $(jq -r .event_id <<< "$payload") != $(jq -r .event_id <<< "$another") ]]
 _mqtt_pub() {
-    [[ "$5" == 1 && "$6" == home/device/server-tools/info/test.local && "$7" == "$payload" ]]
+    [[ "$5" == 1 && "$6" == home/device/server-tools/heartbeat/info/test.local && "$7" == "$payload" ]]
 }
 mqtt_publish_prepared "$payload"
 _mqtt_pub() { return 1; }
 if mqtt_publish_prepared "$payload"; then exit 1; fi
 mqtt_publish_event info heartbeat Test
+[[ $(mqtt_topic pihole-dns2mqtt info 02-PiHole) == home/device/server-tools/pihole-dns2mqtt/info/02-PiHole ]]
+for invalid in 'test/+' 'test/#' 'test/other' ''; do
+    if mqtt_topic heartbeat heartbeat "$invalid" >/dev/null; then exit 1; fi
+done
+if mqtt_topic 'bad/service' info test.local >/dev/null; then exit 1; fi
+if mqtt_topic heartbeat invalid test.local >/dev/null; then exit 1; fi
+_mqtt_pub() { echo 'Unexpected publish' >&2; return 0; }
+if mqtt_publish_prepared "$(jq -c '.service.name = "bad/service"' <<< "$payload")"; then exit 1; fi
+if mqtt_publish_prepared "$(jq -c '.system.fqdn = null' <<< "$payload")"; then exit 1; fi
 echo 'All MQTT contract tests passed (no network or disk operations).'

@@ -8,7 +8,7 @@ Die neuen Jobs werden zunächst parallel zu bestehenden Installationen getestet.
 - Debian-Update und Mount-Check wurden mindestens einmal erfolgreich über server-tools ausgeführt.
 - Project-Zomboid-Updatecheck erkennt Server- und Modupdates wie erwartet.
 - MQTT-Schema 2 einschließlich db-Vertrag Version 1 wird korrekt empfangen.
-- Node-RED verarbeitet die neuen Topics und speichert db-Spalten inklusive JSONB korrekt. Alte externe Sender/Empfänger separat prüfen.
+- Node-RED verarbeitet `home/device/server-tools/<service>/<category>/<fqdn>` und speichert db-Spalten inklusive JSONB korrekt. Die Subscription `home/device/server-tools/#` bleibt unverändert. Spezifische alte Kategorie-Subscriptions und MQTT-ACLs prüfen. Pi-hole-Publisher nach Synchronisierung neu starten, sofern er bereits läuft. Alte externe Sender/Empfänger separat prüfen.
 - Disk-Check-Queue bei Broker-Ausfall und Wiederverbindung mit unveränderter Event-ID prüfen (ohne destruktiven Datenträgertest).
 - systemd-Units wurden per Dry-Run und anschließend kontrolliert geprüft.
 

@@ -120,15 +120,27 @@ mqtt_build_event() {
         )} end'
 }
 
+# Stable component names are independent of their repository directory.
+mqtt_topic() {
+    local service=$1 category=$2 fqdn=$3
+    [[ "$service" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || return 1
+    case "$category" in critical|error|warning|success|heartbeat|info|unknown) ;; *) return 1 ;; esac
+    [[ "$fqdn" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    printf 'home/device/server-tools/%s/%s/%s\n' "$service" "$category" "$fqdn"
+}
+
 # Strict delivery result for queue-based producers; the already generated
 # payload is replayed without changing event_id or event timestamps.
 mqtt_publish_prepared() {
     mqtt_load_config || return 1
     _mqtt_bool_true "$MQTT_NEW_ENABLED" || return 1
     _mqtt_configured_host "$MQTT_HOST" || return 1
-    local payload=$1 topic
-    topic=$(jq -er 'select(.schema_version == 2 and (.db | type) == "object") |
-        "home/device/server-tools/" + .details.category + "/" + .system.fqdn' <<< "$payload") || return 1
+    local payload=$1 topic parts service category fqdn
+    parts=$(jq -er 'select(.schema_version == 2 and (.db | type) == "object") |
+        [.service.name, .details.category, .system.fqdn] |
+        select(all(.[]; type == "string" and length > 0)) | @tsv' <<< "$payload") || return 1
+    IFS=$'\t' read -r service category fqdn <<< "$parts" || return 1
+    topic=$(mqtt_topic "$service" "$category" "$fqdn") || return 1
     _mqtt_pub "$MQTT_HOST" "$MQTT_PORT" "$MQTT_USER" "$MQTT_PASSWORD" 1 "$topic" "$payload"
 }
 

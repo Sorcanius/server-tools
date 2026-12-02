@@ -35,7 +35,8 @@ MQTT_STATIC_FQDN=$(jq -er '.fqdn' <<< "$MQTT_STATIC_SYSTEM")
 
 # Pi-hole-specific settings belong in this script, not in the generic MQTT
 # credential file.
-readonly MQTT_BASE_TOPIC="home/device/server-tools/info/$MQTT_STATIC_FQDN"
+MQTT_BASE_TOPIC=$(mqtt_topic pihole-dns2mqtt info "$MQTT_STATIC_FQDN")
+readonly MQTT_BASE_TOPIC
 readonly MQTT_QOS="0"
 readonly PIHOLE_LOG="/var/log/pihole/pihole.log"
 readonly UNBOUND_TARGET="127.0.0.1#5335"

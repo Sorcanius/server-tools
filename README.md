@@ -131,10 +131,10 @@ Random-Delays gehören in Scheduler-/Konfiguration und nicht in die Fachskripte.
 
 ## MQTT- und Datenbankschnittstelle
 
-Alle server-tools-Sender verwenden das Ereignisformat `schema_version: 2` unter `home/device/server-tools/<category>/<fqdn>`. Legacy-Publishing aus diesem Repository entfällt. Alte externe Skripte und Node-RED-Empfänger müssen separat geprüft werden.
+Alle server-tools-Sender verwenden das Ereignisformat `schema_version: 2` unter `home/device/server-tools/<service>/<category>/<fqdn>`. Legacy-Publishing aus diesem Repository entfällt. Alte externe Skripte und Node-RED-Empfänger müssen separat geprüft werden.
 
 - `system`: Hostname, FQDN, Benutzer, IP, MAC, OS, Kernel, Architektur und Ereigniszeit (UTC/lokal).
-- `service.name`: stabiler Servicename (Kleinbuchstaben, Zahlen, Bindestriche); SQL-Tabellenname durch Ersetzen von Bindestrichen mit Unterstrichen.
+- `service.name`: repositoryweit eindeutiger, stabiler Komponentenname (Kleinbuchstaben, Zahlen, Bindestriche); erste Topic-Ebene nach `server-tools`. Unabhängig von der Einordnung als Job, Service, Tool oder Projekt. SQL-Tabellenname durch Ersetzen von Bindestrichen mit Unterstrichen.
 - `details`: unveränderte fachliche Daten inklusive category, message und exit_code.
 - `db`: ausschließlich freigegebene Spalten, flach auf erster Ebene; gemeinsame Felder mit `system_`, `service_` und `details_`. Die expliziten Allowlisten in `lib/mqtt.sh` sind der DB-Vertrag (`db_schema_version: 1`). Neue Details werden erst durch bewusste Freigabe gespeichert. Feldnamen, Bedeutung, Einheit und Datentyp sind stabil zu halten. Objekte und Arrays innerhalb von db sind als JSONB zu speichern, nicht rekursiv aufzulösen. Nullwerte bleiben null; der Empfänger muss Typen bei der Tabellenerstellung eindeutig bestimmen.
 - Zeitstempel im Payload sind ISO-8601-Strings; der Empfänger entscheidet über die SQL-Typen und fügt die TimescaleDB-Zeitspalte hinzu.
@@ -142,6 +142,19 @@ Alle server-tools-Sender verwenden das Ereignisformat `schema_version: 2` unter 
 - Disk-Check speichert vollständige MQTT-Ereignisse lokal vor dem Publish und behält bei Wiederholung event_id und Zeitstempel. QoS 1 kann Duplikate verursachen. Alte Text-Queue-Dateien werden mit Kennzeichen `details_legacy_queue` übernommen; deren ursprünglicher Ereigniszeitpunkt ist nicht rekonstruierbar.
 
 Die lokalen Verbindungsdaten `MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD` benötigen Zugriff auf `home/device/server-tools/#`. `MQTT_NEW_ENABLED` bleibt der optionale Publish-Schalter (Standard true).
+
+Topic-Beispiele (jeweils relativ zu `home/device/server-tools/`):
+
+| Subscription | Zweck |
+| --- | --- |
+| `#` | Zentraler Datenbankexport |
+| `pi-usb-disk-check/#` | Alle Festplattenmeldungen |
+| `+/error/#` | Alle Fehler |
+| `+/critical/#` | Alle kritischen Meldungen |
+| `heartbeat/heartbeat/+` | Heartbeats aller Geräte |
+| `+/+/201-DevContainer` | Alle Meldungen des angegebenen FQDN |
+
+Jedes Ereignis wird nur auf seinem neuen Topic veröffentlicht. Kein paralleles Publishing auf der vorherigen Topic-Struktur. `schema_version: 2` und `db_schema_version: 1` bleiben unverändert. Empfänger mit alter kategoriespezifischer Subscription müssen angepasst werden. Bei einem gemeinsamen Eingang erfolgt die Benachrichtigungsfilterung per Service oder Kategorie (ODER), damit überlappende Regeln nicht doppelt weiterleiten.
 
 Heartbeat-Standardintervall: 300 Sekunden; empfohlener Offline-Timeout: 660 Sekunden. Der Dispatcher veröffentlicht den Git-Commit unter `/var/lib/server-tools/public/revision`; .git bleibt root-only.
 
