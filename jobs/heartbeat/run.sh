@@ -13,4 +13,4 @@ uptime_seconds=$(awk '{printf "%.0f", int($1)}' /proc/uptime)
 revision=$(cat /var/lib/server-tools/public/revision)
 [[ "$revision" =~ ^[0-9a-f]{40,64}$ ]] || { echo "heartbeat: invalid revision" >&2; exit 1; }
 details=$(jq -cn --argjson uptime "$uptime_seconds" --arg revision "$revision" '{uptime_seconds:$uptime,server_tools_commit:$revision,interval_seconds:300}')
-mqtt_publish_event heartbeat heartbeat "System online" 0 "$details"
+mqtt_publish_event info heartbeat "System online" 0 "$details"

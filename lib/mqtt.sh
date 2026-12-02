@@ -78,7 +78,7 @@ mqtt_system_snapshot() {
 mqtt_build_event() {
     local category=$1 service=$2 message=$3 exit_code=$4
     local details_json=$5 system_json ts_utc ts_local event_id hostname_short
-    case "$category" in critical|error|warning|success|heartbeat|info|unknown) ;; *) return 1 ;; esac
+    case "$category" in critical|error|warning|success|info|debug|unknown) ;; *) return 1 ;; esac
     [[ "$service" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || return 1
     [[ "$exit_code" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
     system_json=${MQTT_STATIC_SYSTEM:-}
@@ -124,7 +124,7 @@ mqtt_build_event() {
 mqtt_topic() {
     local service=$1 category=$2 fqdn=$3
     [[ "$service" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || return 1
-    case "$category" in critical|error|warning|success|heartbeat|info|unknown) ;; *) return 1 ;; esac
+    case "$category" in critical|error|warning|success|info|debug|unknown) ;; *) return 1 ;; esac
     [[ "$fqdn" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
     printf 'home/device/server-tools/%s/%s/%s\n' "$service" "$category" "$fqdn"
 }
