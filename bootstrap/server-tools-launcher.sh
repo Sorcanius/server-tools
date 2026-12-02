@@ -126,6 +126,23 @@ attempt=$(cat "$state/last-attempt" 2>/dev/null || echo 0)
 [[ $last =~ ^[0-9]{1,12}$ ]] || last=0
 [[ $attempt =~ ^[0-9]{1,12}$ ]] || attempt=0
 exec 8<>"$runtime/locks/repository.lock"
+# Only publish via a verified existing checkout, under its shared lock.
+if [[ -n ${diagnostic:-} && -s "$diagnostic" && -f "$target/lib/mqtt.sh" ]]; then
+ if flock -n -s 8; then
+  if [[ "$(git -C "$target" remote get-url origin 2>/dev/null || true)" == "$repo" ]]; then
+   while IFS= read -r line; do
+    if jq -e 'type=="object" and (.error_code|type=="string") and (.message|type=="string")' >/dev/null 2>&1 <<< "$line"; then
+     timeout 10 /usr/bin/bash -c 'source "$1"; mqtt_publish_event error server-tools-launcher "$(jq -r .message <<< "$2")" 1 "$2"' _ "$target/lib/mqtt.sh" "$line" 8>&- 9>&- || true
+    fi
+   done < "$diagnostic"
+  fi
+  flock -u 8
+ fi
+fi
+if (( ! config_ok )) && [[ ${1:-} == --sync-now ]]; then
+ die "Configuration invalid; correct sync.conf or use --repair-sync"
+fi
+[[ -e "$target" ]] || last=0
 sync_repo(){
  local stage
  if [[ -d "$target/.git" && ! -L "$target/.git" ]] &&
@@ -146,7 +163,7 @@ sync_repo(){
   mv -T -- "$stage" "$target" || return 1
  fi
 }
-if [[ ${1:-} == --sync-now ]] || (( now-last >= interval && now-attempt >= retry )); then
+if (( config_ok )) && { [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]] || (( now-last >= interval && now-attempt >= retry )); }; then
  if flock -n -x 8; then
   printf '%s\n' "$now" > "$state/last-attempt"
   if sync_repo; then
@@ -156,10 +173,11 @@ if [[ ${1:-} == --sync-now ]] || (( now-last >= interval && now-attempt >= retry
    die "Sync failed; retry later"
   fi
   flock -u 8
- elif [[ ${1:-} == --sync-now ]]; then
+ elif [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]]; then
   die "Repository busy"
  fi
 fi
+[[ -d "$target" ]] || die "Checkout unavailable"
 safe_tree "$target"
 [[ "$(git -C "$target" remote get-url origin)" == "$repo" ]] || die "Unexpected remote"
 [[ -f "$target/bootstrap/dispatch.sh" && -f "$target/bootstrap/apply-permissions.sh" ]] || die "Dispatcher unavailable"
