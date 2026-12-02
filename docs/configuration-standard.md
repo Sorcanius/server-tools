@@ -133,3 +133,27 @@ Passwörter, Tokens, private Schlüssel und andere vertrauliche Werte dürfen we
 
 Dieser Standard ersetzt langfristig die unterschiedlichen bisherigen Synchronisierungsverfahren. Vor der Migration werden die bestehenden Verbraucher und Berechtigungen pro Datei geprüft. Bestehende gültige aktive Overrides bleiben erhalten; neue Gruppen bleiben ohne Opt-in deaktiviert. Die Migration einschließlich gemeinsamer Implementierung, Offline-Tests und kontrollierter Prüfung auf dem DevContainer ist noch offen.
 
+
+
+## Gemeinsame Bibliothek und komponentenbezogene Ablage
+
+Nur die Verarbeitungslogik wird zentralisiert. Die zentralen Vorlagen und lokalen Overrides bleiben den jeweiligen Komponenten zugeordnet: `jobs/<name>/`, `services/<name>/`, `projects/<name>/` und `tools/<name>/`, jeweils im Checkout bzw. unter `/etc/server-tools/`. Übergreifende Einstellungen bleiben in den Framework-Bereichen `config/` und `scheduler/`; Zugangsdaten bleiben im geschützten Bereich `credentials/`. Bestehende Pfade werden erst bei der jeweiligen Migration angepasst.
+
+Die gemeinsame Bibliothek `lib/config.py` bietet die allgemeine Verarbeitung von einfachen einzeiligen `key=value`-Dateien als Daten, nicht als Shellcode. Zentrale aktive Zuweisungen definieren gültige Schlüssel und Standardwerte. Lokale aktive Zuweisungen überschreiben diese. Werte werden als Strings gelesen, damit z. B. Kennungen mit führenden Nullen, leere Werte und literal `null` nicht implizit umgewandelt werden. Datentypen, erforderliche Werte und Wertebereiche prüft die jeweilige Komponente. Unquotierte Werte werden getrimmt; ein mit Leerzeichen abgesetztes # beginnt einen Kommentar. Einfache Anführungszeichen sind literal, doppelte folgen JSON-String-Escapes. Keine Variablen- oder Kommandoexpansion. Bestehende ENV-Dateien werden erst nach Prüfung ihrer Syntax und Verbraucher migriert.
+
+Python-Aufrufer verwenden `effective()` und `sync()`; Shell-Aufrufer können die CLI verwenden:
+
+```bash
+python3 /opt/server-tools/lib/config.py read --defaults /path/to/defaults.conf --local /path/to/local.conf
+python3 /opt/server-tools/lib/config.py sync --defaults /path/to/defaults.conf --local /path/to/local.conf --gid 0 --mode 600
+```
+
+Der lesende Aufruf liefert die effektiven Stringwerte als JSON auf stdout (nicht protokollieren, wenn vertraulich). Fehler werden als strukturierte, wertfreie JSON-Diagnosen auf stderr ausgegeben. Die späteren Aufrufer übernehmen lokale Protokollierung, fachliche Fehler, MQTT-Publishing und die ausdrücklich freigegebene Behandlung nicht vertraulicher Werte. Der schreibende Aufruf erfordert root und bereits bereitgestellte sichere Elternverzeichnisse. Rechte werden bei neuen Dateien und Inhaltsänderungen explizit gesetzt; zu weitreichende bestehende Rechte werden abgelehnt. Ein Lock serialisiert Bibliotheksaufrufe; zusätzliche Änderungsprüfungen erkennen zwischenzeitliche manuelle Änderungen, schließen aber das sehr kleine verbleibende Zeitfenster zwischen letzter Prüfung und Austausch durch nicht kooperierende Editoren nicht vollständig. Die Backups liegen root-only unter .backups/ im jeweiligen lokalen Konfigurationsverzeichnis.
+
+Noch nicht angeschlossen: zentraler Dispatcher, bestehende Konfigurationsverbraucher, Bootstrapping der Verzeichnisse, MQTT-Fehlermeldungen. Die Bibliothek kann vor der Migration unabhängig getestet werden:
+
+```bash
+python3 tests/config.py
+```
+
+Die Dateisystemtests benötigen root und verwenden ein temporäres Verzeichnis unter /root. Ohne root werden sie übersprungen.

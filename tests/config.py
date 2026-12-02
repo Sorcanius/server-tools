@@ -1,0 +1,136 @@
+#!/usr/bin/python3
+"""Standalone tests; no production files are touched."""
+import importlib.util
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('server_tools_config', ROOT / 'lib/config.py')
+cfg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cfg)
+
+
+class LogicTests(unittest.TestCase):
+    def test_create(self):
+        defaults = '# Example\ninterval=300\nsecret=""\n'
+        local = cfg.reconcile(defaults, None)
+        self.assertIn('# interval=300\n', local)
+        self.assertIn('# secret=""\n', local)
+        self.assertEqual(cfg.parse(local, 'local'), {})
+        self.assertEqual(cfg.effective(defaults, local), {'interval': '300', 'secret': ''})
+        self.assertEqual(cfg.reconcile(defaults, local), local)
+
+    def test_comment_snapshot_and_override(self):
+        local = '# interval=300\nthreshold=85 # local\n'
+        defaults = 'interval=200\nthreshold=80\nextra=1\n'
+        new = cfg.reconcile(defaults, local)
+        self.assertTrue(new.startswith(local))
+        self.assertIn('# extra=1\n', new)
+        self.assertEqual(cfg.effective(defaults, new), {'interval': '200', 'threshold': '85', 'extra': '1'})
+        self.assertEqual(cfg.reconcile(defaults, new), new)
+
+    def test_removed_and_reintroduced(self):
+        old = 'retired=7\n# old=9\n'
+        new = cfg.reconcile('current=1\n', old)
+        self.assertIn('# DEPRECATED: retired=7\n# old=9\n', new)
+        again = cfg.reconcile('current=1\nretired=2\n', new)
+        self.assertIn('# retired=2\n', again)
+        self.assertEqual(cfg.effective('current=1\nretired=2\n', again)['retired'], '2')
+
+    def test_preserve_exact_bytes_and_invalid_value(self):
+        for old in ('x=bad', 'x=bad\n\n', '# x=42', 'x="unfinished'):
+            self.assertEqual(cfg.reconcile('x=1\n', old), old)
+        with self.assertRaises(cfg.ConfigError):
+            cfg.effective('x=1\n', 'x="unfinished')
+
+    def test_duplicate(self):
+        with self.assertRaises(cfg.ConfigError) as error:
+            cfg.effective('x=1\n', 'x=2\nx=3\n')
+        self.assertEqual(error.exception.code, 'CONFIG_DUPLICATE_KEY')
+        self.assertEqual(error.exception.line, 2)
+        self.assertEqual(cfg.reconcile('x=1\n', 'x=2\nx=3\n'), 'x=2\nx=3\n')
+
+    def test_literal_values(self):
+        local = "x='literal # value'\ny=\"a\\\"b\"\nz=$(id)\nempty=\n"
+        self.assertEqual(cfg.effective('x=a\ny=b\nz=c\nempty=d\n', local),
+                         {'x': 'literal # value', 'y': 'a"b', 'z': '$(id)', 'empty': ''})
+
+    def test_redaction(self):
+        with self.assertRaises(cfg.ConfigError) as error:
+            cfg.effective('password=placeholder\n', 'password="private-secret')
+        self.assertNotIn('private-secret', str(error.exception.details('read_aborted')))
+
+    def test_bad_syntax(self):
+        for text in ('not an assignment', 'x=1\r\n', 'x=\x00'):
+            with self.assertRaises(cfg.ConfigError):
+                cfg.reconcile('x=1\n', text)
+
+
+@unittest.skipUnless(os.geteuid() == 0, 'Root required for secure filesystem tests')
+class FilesystemTests(unittest.TestCase):
+    def setUp(self):
+        # /root is a trusted parent; never weaken production path checks for tests.
+        self.tmp = tempfile.TemporaryDirectory(dir='/root')
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.defaults = self.root / 'defaults.conf'
+        self.local = self.root / 'local.conf'
+        self.backup = self.root / '.backups/local.conf.bak'
+        self.defaults.write_text('x=1\n')
+
+    def test_create_update_backup_and_noop(self):
+        self.assertEqual(cfg.sync(self.defaults, self.local, 0, 0o600), 'created')
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(stat.S_IMODE(self.local.stat().st_mode), 0o600)
+        original = self.local.read_bytes()
+        inode = self.local.stat().st_ino
+        self.assertEqual(cfg.sync(self.defaults, self.local, 0, 0o600), 'unchanged')
+        self.assertEqual(self.local.stat().st_ino, inode)
+        self.defaults.write_text('x=2\ny=3\n')
+        self.assertEqual(cfg.sync(self.defaults, self.local, 0, 0o600), 'updated')
+        self.assertEqual(self.backup.read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(self.backup.stat().st_mode), 0o600)
+        backup_inode = self.backup.stat().st_ino
+        self.assertEqual(cfg.sync(self.defaults, self.local, 0, 0o600), 'unchanged')
+        self.assertEqual(self.backup.stat().st_ino, backup_inode)
+        self.local.unlink()
+        self.assertEqual(cfg.sync(self.defaults, self.local, 0, 0o600), 'created')
+        self.assertIn('# x=2\n', self.local.read_text())
+        self.assertEqual(self.backup.stat().st_ino, backup_inode)
+
+    def test_reject_symlink_and_insecure_permissions(self):
+        self.local.symlink_to(self.defaults)
+        with self.assertRaises(cfg.ConfigError):
+            cfg.sync(self.defaults, self.local, 0, 0o600)
+        self.local.unlink()
+        self.local.write_text('x=2\n')
+        self.local.chmod(0o644)
+        with self.assertRaises(cfg.ConfigError):
+            cfg.sync(self.defaults, self.local, 0, 0o600)
+        self.assertEqual(self.local.read_text(), 'x=2\n')
+
+    def test_concurrent_edit_detection(self):
+        cfg.sync(self.defaults, self.local, 0, 0o600)
+        self.defaults.write_text('x=1\ny=3\n')
+        real = cfg.current_matches
+        changed = False
+        def edit(path, before):
+            nonlocal changed
+            if path == self.local and not changed:
+                changed = True
+                self.local.write_text('x=42\n')
+            return real(path, before)
+        with patch.object(cfg, 'current_matches', side_effect=edit):
+            with self.assertRaises(cfg.ConfigError) as error:
+                cfg.sync(self.defaults, self.local, 0, 0o600)
+        self.assertEqual(error.exception.code, 'CONFIG_CONFLICT')
+        self.assertEqual(self.local.read_text(), 'x=42\n')
+        self.assertFalse(self.backup.exists())
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
