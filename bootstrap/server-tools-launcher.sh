@@ -80,18 +80,18 @@ exec 8<>"$runtime/locks/repository.lock"
 # Only publish via a verified existing checkout, under its shared lock.
 publish_config_diagnostic(){
  if [[ -n ${diagnostic:-} && -s "$diagnostic" && -f "$target/lib/mqtt.sh" ]]; then
- if flock -n -s 8; then
-  safe_tree "$target"
-  if [[ "$(git -C "$target" remote get-url origin 2>/dev/null || true)" == "$repo" ]]; then
-   while IFS= read -r line; do
-    if jq -e 'type=="object" and (.error_code|type=="string") and (.message|type=="string")' >/dev/null 2>&1 <<< "$line"; then
-     timeout 10 /usr/bin/bash -c 'source "$1"; mqtt_publish_event error server-tools-launcher "$(jq -r .message <<< "$2")" 1 "$2"' _ "$target/lib/mqtt.sh" "$line" 8>&- 9>&- || true
-    fi
-   done < "$diagnostic"
+  if flock -n -s 8; then
+   safe_tree "$target"
+   if [[ "$(git -C "$target" remote get-url origin 2>/dev/null || true)" == "$repo" ]]; then
+    while IFS= read -r line; do
+     if jq -e 'type=="object" and (.error_code|type=="string") and (.message|type=="string")' >/dev/null 2>&1 <<< "$line"; then
+      timeout 10 /usr/bin/bash -c 'source "$1"; mqtt_publish_event error server-tools-launcher "$(jq -r .message <<< "$2")" 1 "$2"' _ "$target/lib/mqtt.sh" "$line" 8>&- 9>&- || true
+     fi
+    done < "$diagnostic"
+   fi
+   flock -u 8
   fi
-  flock -u 8
  fi
-fi
  return 0
 }
 config_ok=1
