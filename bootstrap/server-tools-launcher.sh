@@ -83,14 +83,14 @@ branch=main
 if [[ ${1:-} == --repair-sync ]]; then
  interval=3600 retry=300 network=120
  branch=main
- echo "server-tools: explicit repair sync; ignoring sync.conf for this invocation" >&2
+ echo "server-tools: explicit repair sync; ignoring local sync and branch configuration for this invocation" >&2
 else
  diagnostic=$(mktemp "$state/.config-error.XXXXXX")
  trap 'rm -f -- "$diagnostic"' EXIT
  if [[ -e "$config_lib" || -L "$config_lib" ]]; then
   safe_path "$config_lib"
   [[ -f "$config_lib" && $(stat -c '%u:%g:%a:%h' "$config_lib") == 0:0:600:1 ]] || die "Unsafe installed configuration library"
-  if ! branch=$(/usr/bin/python3 -I -B "$config_lib" launcher-branch --local /etc/server-tools/config/branch.conf 2>"$diagnostic"); then
+  if ! branch=$(/usr/bin/python3 -I -B "$config_lib" launcher-branch --local /etc/server-tools/config/sync.conf --legacy /etc/server-tools/config/branch.conf 2>"$diagnostic"); then
    cat "$diagnostic" >&2
    die "Invalid local branch configuration; use --repair-sync for explicit main recovery"
   fi
