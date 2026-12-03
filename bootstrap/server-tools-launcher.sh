@@ -77,10 +77,12 @@ case "${1:-}" in
  *) die "Unknown launcher argument" ;;
 esac
 config_ok=1
+branch=main
 # A manually requested repair sync deliberately bypasses configuration only,
 # never checkout, ownership, authentication or repository-lock checks.
 if [[ ${1:-} == --repair-sync ]]; then
  interval=3600 retry=300 network=120
+ branch=main
  echo "server-tools: explicit repair sync; ignoring sync.conf for this invocation" >&2
 else
  diagnostic=$(mktemp "$state/.config-error.XXXXXX")
@@ -88,6 +90,11 @@ else
  if [[ -e "$config_lib" || -L "$config_lib" ]]; then
   safe_path "$config_lib"
   [[ -f "$config_lib" && $(stat -c '%u:%g:%a:%h' "$config_lib") == 0:0:600:1 ]] || die "Unsafe installed configuration library"
+  if ! branch=$(/usr/bin/python3 -I -B "$config_lib" launcher-branch --local /etc/server-tools/config/branch.conf 2>"$diagnostic"); then
+   cat "$diagnostic" >&2
+   die "Invalid local branch configuration; use --repair-sync for explicit main recovery"
+  fi
+  case "$branch" in main|testing|development) ;; *) die "Invalid release channel" ;; esac
   if settings=$(/usr/bin/python3 -I -B "$config_lib" launcher-settings \
       --defaults "$target/config/sync.conf" --local /etc/server-tools/config/sync.conf 2>"$diagnostic"); then
    IFS=$'\t' read -r interval retry network <<< "$settings"
@@ -98,8 +105,7 @@ else
    config_ok=0
   fi
  else
-  config_ok=0
-  printf '%s\n' '{"category":"error","message":"Installed configuration library missing","exit_code":1,"error_code":"CONFIG_READ_FAILED","config_file":"/usr/local/lib/server-tools/config.py","action":"read_aborted"}' > "$diagnostic"
+  die "Installed configuration library missing; use --repair-sync for explicit main recovery"
  fi
  # Only emit safe structured diagnostics, not raw Python exceptions.
  if [[ -s "$diagnostic" ]]; then
@@ -113,7 +119,7 @@ else
  fi
  if [[ ${1:-} == --check-config ]]; then
   (( config_ok )) || exit 1
-  printf 'interval_seconds=%s\nretry_seconds=%s\nnetwork_timeout_seconds=%s\n' "$interval" "$retry" "$network"
+  printf 'interval_seconds=%s\nretry_seconds=%s\nnetwork_timeout_seconds=%s\nbranch=%s\n' "$interval" "$retry" "$network" "$branch"
   exit 0
  fi
  if (( ! config_ok )); then
@@ -123,6 +129,7 @@ fi
 now=$(date +%s)
 last=$(cat "$state/last-success" 2>/dev/null || echo 0)
 attempt=$(cat "$state/last-attempt" 2>/dev/null || echo 0)
+attempt_branch=$(cat "$state/last-attempt-branch" 2>/dev/null || true)
 [[ $last =~ ^[0-9]{1,12}$ ]] || last=0
 [[ $attempt =~ ^[0-9]{1,12}$ ]] || attempt=0
 exec 8<>"$runtime/locks/repository.lock"
@@ -143,14 +150,17 @@ if (( ! config_ok )) && [[ ${1:-} == --sync-now ]]; then
  die "Configuration invalid; correct sync.conf or use --repair-sync"
 fi
 [[ -e "$target" ]] || last=0
+current_branch=$(git -C "$target" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+# A deliberate channel change triggers an immediate sync regardless of interval.
+[[ "$current_branch" == "$branch" ]] || last=0
 sync_repo(){
  local stage
  if [[ -d "$target/.git" && ! -L "$target/.git" ]] &&
     [[ $(stat -c %u:%g "$target") == 0:0 ]] &&
     [[ $(git -C "$target" remote get-url origin 2>/dev/null) == "$repo" ]]; then
-  timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never -C "$target" fetch --prune "$repo" +refs/heads/main:refs/remotes/origin/main &&
-  git -C "$target" checkout -f -B main origin/main &&
-  git -C "$target" reset --hard origin/main &&
+  timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never -C "$target" fetch --no-tags --prune "$repo" "+refs/heads/$branch:refs/remotes/origin/$branch" &&
+  git -C "$target" checkout -f -B "$branch" "refs/remotes/origin/$branch" &&
+  git -C "$target" reset --hard "refs/remotes/origin/$branch" &&
   git -C "$target" clean -ffdx || return 1
  else
   if [[ -e "$target" ]]; then
@@ -158,17 +168,18 @@ sync_repo(){
    rmdir "$target" || return 1
   fi
   stage=$(mktemp -d /opt/.server-tools.XXXXXX) || return 1
-  if ! timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never clone --branch main --single-branch "$repo" "$stage"; then rm -rf -- "$stage"; return 1; fi
+  if ! timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never clone --no-tags --branch "$branch" --single-branch "$repo" "$stage"; then rm -rf -- "$stage"; return 1; fi
   chmod 755 "$stage"
   mv -T -- "$stage" "$target" || return 1
  fi
 }
-if (( config_ok )) && { [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]] || (( now-last >= interval && now-attempt >= retry )); }; then
+if (( config_ok )) && { [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]] || [[ "$current_branch" != "$branch" && "$attempt_branch" != "$branch" ]] || (( now-last >= interval && now-attempt >= retry )); }; then
  if flock -n -x 8; then
   printf '%s\n' "$now" > "$state/last-attempt"
+  printf '%s\n' "$branch" > "$state/last-attempt-branch"
   if sync_repo; then
    date +%s > "$state/last-success"
-   echo "server-tools: sync successful"
+   echo "server-tools: sync successful (branch=$branch)"
   else
    die "Sync failed; retry later"
   fi
@@ -184,4 +195,5 @@ safe_tree "$target"
 chown root:root "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
 chmod 755 "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
 flock -n -s 8 || exit 0
+[[ $(git -C "$target" symbolic-ref --quiet --short HEAD) == "$branch" ]] || die "Selected branch not checked out; dispatch withheld"
 /usr/bin/bash "$target/bootstrap/dispatch.sh" 9>&- || die "Dispatcher failed"
