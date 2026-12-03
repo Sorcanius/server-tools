@@ -129,6 +129,7 @@ fi
 now=$(date +%s)
 last=$(cat "$state/last-success" 2>/dev/null || echo 0)
 attempt=$(cat "$state/last-attempt" 2>/dev/null || echo 0)
+attempt_branch=$(cat "$state/last-attempt-branch" 2>/dev/null || true)
 [[ $last =~ ^[0-9]{1,12}$ ]] || last=0
 [[ $attempt =~ ^[0-9]{1,12}$ ]] || attempt=0
 exec 8<>"$runtime/locks/repository.lock"
@@ -172,9 +173,10 @@ sync_repo(){
   mv -T -- "$stage" "$target" || return 1
  fi
 }
-if (( config_ok )) && { [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]] || [[ "$current_branch" != "$branch" ]] || (( now-last >= interval && now-attempt >= retry )); }; then
+if (( config_ok )) && { [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]] || [[ "$current_branch" != "$branch" && "$attempt_branch" != "$branch" ]] || (( now-last >= interval && now-attempt >= retry )); }; then
  if flock -n -x 8; then
   printf '%s\n' "$now" > "$state/last-attempt"
+  printf '%s\n' "$branch" > "$state/last-attempt-branch"
   if sync_repo; then
    date +%s > "$state/last-success"
    echo "server-tools: sync successful (branch=$branch)"
