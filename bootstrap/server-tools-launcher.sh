@@ -76,6 +76,24 @@ case "${1:-}" in
  ""|--sync-now|--repair-sync|--check-config) ;;
  *) die "Unknown launcher argument" ;;
 esac
+exec 8<>"$runtime/locks/repository.lock"
+# Only publish via a verified existing checkout, under its shared lock.
+publish_config_diagnostic(){
+ if [[ -n ${diagnostic:-} && -s "$diagnostic" && -f "$target/lib/mqtt.sh" ]]; then
+ if flock -n -s 8; then
+  safe_tree "$target"
+  if [[ "$(git -C "$target" remote get-url origin 2>/dev/null || true)" == "$repo" ]]; then
+   while IFS= read -r line; do
+    if jq -e 'type=="object" and (.error_code|type=="string") and (.message|type=="string")' >/dev/null 2>&1 <<< "$line"; then
+     timeout 10 /usr/bin/bash -c 'source "$1"; mqtt_publish_event error server-tools-launcher "$(jq -r .message <<< "$2")" 1 "$2"' _ "$target/lib/mqtt.sh" "$line" 8>&- 9>&- || true
+    fi
+   done < "$diagnostic"
+  fi
+  flock -u 8
+ fi
+fi
+ return 0
+}
 config_ok=1
 branch=main
 # A manually requested repair sync deliberately bypasses configuration only,
@@ -91,7 +109,14 @@ else
   safe_path "$config_lib"
   [[ -f "$config_lib" && $(stat -c '%u:%g:%a:%h' "$config_lib") == 0:0:600:1 ]] || die "Unsafe installed configuration library"
   if ! branch=$(/usr/bin/python3 -I -B "$config_lib" launcher-branch --local /etc/server-tools/config/sync.conf 2>"$diagnostic"); then
-   cat "$diagnostic" >&2
+   while IFS= read -r line; do
+    if jq -e 'type=="object" and (.error_code|type=="string")' >/dev/null 2>&1 <<< "$line"; then
+     printf 'server-tools launcher: %s\n' "$line" >&2
+    else
+     echo "server-tools launcher: configuration helper failed (unstructured diagnostic suppressed)" >&2
+    fi
+   done < "$diagnostic"
+   if [[ ${1:-} != --check-config ]]; then publish_config_diagnostic; fi
    die "Invalid local branch configuration; use --repair-sync for explicit main recovery"
   fi
   case "$branch" in main|testing|development) ;; *) die "Invalid release channel" ;; esac
@@ -132,20 +157,7 @@ attempt=$(cat "$state/last-attempt" 2>/dev/null || echo 0)
 attempt_branch=$(cat "$state/last-attempt-branch" 2>/dev/null || true)
 [[ $last =~ ^[0-9]{1,12}$ ]] || last=0
 [[ $attempt =~ ^[0-9]{1,12}$ ]] || attempt=0
-exec 8<>"$runtime/locks/repository.lock"
-# Only publish via a verified existing checkout, under its shared lock.
-if [[ -n ${diagnostic:-} && -s "$diagnostic" && -f "$target/lib/mqtt.sh" ]]; then
- if flock -n -s 8; then
-  if [[ "$(git -C "$target" remote get-url origin 2>/dev/null || true)" == "$repo" ]]; then
-   while IFS= read -r line; do
-    if jq -e 'type=="object" and (.error_code|type=="string") and (.message|type=="string")' >/dev/null 2>&1 <<< "$line"; then
-     timeout 10 /usr/bin/bash -c 'source "$1"; mqtt_publish_event error server-tools-launcher "$(jq -r .message <<< "$2")" 1 "$2"' _ "$target/lib/mqtt.sh" "$line" 8>&- 9>&- || true
-    fi
-   done < "$diagnostic"
-  fi
-  flock -u 8
- fi
-fi
+publish_config_diagnostic
 if (( ! config_ok )) && [[ ${1:-} == --sync-now ]]; then
  die "Configuration invalid; correct sync.conf or use --repair-sync"
 fi
