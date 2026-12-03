@@ -24,25 +24,21 @@ _mqtt_git_branch() {
 _mqtt_loaded=0
 mqtt_load_config() {
     (( _mqtt_loaded == 1 )) && return 0
-    if [[ -r "$SERVER_TOOLS_MQTT_CONFIG" ]]; then
-        if (( EUID == 0 )); then
-            local p="$SERVER_TOOLS_MQTT_CONFIG" m
-            while [[ "$p" != / ]]; do
-                [[ ! -L "$p" && $(stat -c %u -- "$p") == 0 ]] || return 1
-                m=$(stat -c %a -- "$p") || return 1
-                (( (8#$m & 0022) == 0 )) || return 1
-                p=$(dirname -- "$p")
-            done
-            [[ -f "$SERVER_TOOLS_MQTT_CONFIG" ]] || return 1
-        fi
-        # shellcheck disable=SC1090
-        source "$SERVER_TOOLS_MQTT_CONFIG"
-    fi
-    : "${MQTT_HOST:=}"
-    : "${MQTT_PORT:=1883}"
-    : "${MQTT_USER:=}"
-    : "${MQTT_PASSWORD:=}"
-    : "${MQTT_NEW_ENABLED:=true}"
+    local values key
+    local config_gid
+    config_gid=$(getent group server-tools | cut -d: -f3) || return 1
+    [[ "$config_gid" =~ ^[0-9]+$ ]] || return 1
+    values=$(/usr/bin/python3 -I -B "$_mqtt_repo/lib/config.py" read \
+        --defaults "$_mqtt_repo/config/mqtt.env.example" \
+        --local "$SERVER_TOOLS_MQTT_CONFIG" --gid "$config_gid" --mode 640) || return 1
+    for key in MQTT_HOST MQTT_PORT MQTT_USER MQTT_PASSWORD MQTT_NEW_ENABLED; do
+        printf -v "$key" '%s' "$(jq -er --arg key "$key" '.[$key] | strings' <<< "$values")" || return 1
+    done
+    [[ "$MQTT_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( MQTT_PORT <= 65535 )) || {
+        echo 'server-tools mqtt: CONFIG_INVALID_VALUE MQTT_PORT' >&2; return 1;
+    }
+    case "${MQTT_NEW_ENABLED,,}" in 1|0|true|false|yes|no|on|off|enabled|disabled) ;; *)
+        echo 'server-tools mqtt: CONFIG_INVALID_VALUE MQTT_NEW_ENABLED' >&2; return 1;; esac
     _mqtt_loaded=1
 }
 
