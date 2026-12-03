@@ -15,12 +15,22 @@ framework_step() {
 }
 framework_step permissions PERMISSION_FAILED "Permission enforcement failed" "$repo/bootstrap/apply-permissions.sh"
 missing=()
+# Keep automatic framework dependency repair, but throttle failing APT attempts.
 while IFS= read -r p; do
     [[ $p =~ ^[a-z0-9][a-z0-9.+-]*$ ]] || continue
     [[ $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || true) == installed ]] || missing+=("$p")
 done < "$repo/config/base-packages.conf"
 if (( ${#missing[@]} )); then
-    if apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"; then
+    stamp=/var/lib/server-tools/bootstrap/dependency-attempt
+    now=$(date +%s)
+    previous=$(cat "$stamp" 2>/dev/null || true)
+    if [[ "$previous" =~ ^[0-9]{1,12}$ ]] && (( now >= previous && now-previous < 300 )); then
+        echo "server-tools: dependency repair pending retry" >&2
+        exit 1
+    fi
+    printf '%s\n' "$now" > "$stamp"
+    if apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update &&
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y "${missing[@]}"; then
         :
     else
         rc=$?
@@ -28,6 +38,7 @@ if (( ${#missing[@]} )); then
         exit "$rc"
     fi
 fi
+rm -f -- /var/lib/server-tools/bootstrap/dependency-attempt
 framework_recovery dependency
 
 install -d -o root -g root -m 700     /etc/server-tools/config     /etc/server-tools/scheduler     /var/lib/server-tools/scheduler     /var/lib/server-tools/scheduler/jobs     /var/log/server-tools/jobs     /run/server-tools/locks
@@ -45,7 +56,9 @@ if ! /usr/bin/python3 -I -B "$repo/lib/config.py" sync \
     echo "server-tools: sync.conf reconciliation failed; leaving independent jobs available" >&2
 fi
 
-/usr/bin/python3 -I -B "$repo/bootstrap/sync-env.py"
+if ! framework_step credentials CONFIG_SYNC_FAILED "Credential configuration synchronization failed" /usr/bin/python3 -I -B "$repo/bootstrap/sync-env.py"; then
+    echo "server-tools: credential configuration unavailable; independent jobs remain available" >&2
+fi
 # Optional monitoring config must not prevent unrelated jobs from running.
 if ! /usr/bin/python3 -I -B "$repo/lib/system-monitor-config.py" sync; then
     echo "server-tools: system-monitor configuration sync failed" >&2

@@ -48,6 +48,7 @@ check_local(){
  if [[ -e "$target" || -L "$target" ]]; then safe_checkout; fi
 }
 install_base(){
+ # Bootstrap list is intentionally independent of the checkout.
  local p missing=()
  for p in git curl jq mosquitto-clients cron util-linux ca-certificates openssh-client python3; do
   [[ $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null || true) == installed ]] || missing+=("$p")
@@ -255,6 +256,12 @@ show_status(){
    rc=1
   fi
  done
+ if [[ -e /var/lib/server-tools/bootstrap/checkout-incomplete ]]; then echo "checkout-incomplete=true"; rc=1; fi
+ echo "=== Active framework incidents ==="
+ for name in /var/lib/server-tools/bootstrap/framework-events/*.active; do
+  [[ -f "$name" ]] || continue
+  printf "%s: " "$(basename "$name")"; cat "$name"; rc=1
+ done
  echo "=== Cron ==="
  if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
   systemctl is-active cron || rc=1
@@ -264,6 +271,30 @@ show_status(){
  [[ -f /etc/cron.d/server-tools ]] || { echo "server-tools cron entry missing"; rc=1; }
  return "$rc"
 }
+uninstall_framework(){
+ require_root
+ check_local
+ local action="${1:---dry-run}"
+ case "$action" in --dry-run|--apply) ;; *) die "Use uninstall --dry-run or --apply";; esac
+ echo "Remove framework cron entry, installed launcher/helper, managed logrotate rule and checkout."
+ echo "Preserve /etc/server-tools, /var/lib/server-tools, /var/log/server-tools, service account, packages and external services."
+ [[ "$action" == --apply ]] || return 0
+ install -d -o root -g root -m 700 /run/server-tools/locks
+ (
+  flock -n -x 9 || die "Launcher busy; retry"
+  flock -n -x 8 || die "Repository busy; retry"
+  safe_checkout
+  [[ "$(git -C "$target" remote get-url origin)" == "$https_repo" || "$(git -C "$target" remote get-url origin)" == "$ssh_repo" ]] || die "Unexpected remote"
+  if [[ -e /etc/logrotate.d/server-tools || -L /etc/logrotate.d/server-tools ]]; then
+   safe_path /etc/logrotate.d/server-tools
+   grep -Fxq '# Managed by server-tools. Changes belong in the repository.' /etc/logrotate.d/server-tools || die "Unmanaged logrotate rule"
+  fi
+  rm -f -- /etc/cron.d/server-tools
+  rm -f -- "$launcher" "$config_dir/config.py" /etc/logrotate.d/server-tools
+  rm -rf -- "$target"
+ ) 9>/run/server-tools/locks/launcher.lock 8<>/run/server-tools/locks/repository.lock
+ echo "Framework removed; local data preserved"
+}
 case "${1:-help}" in
  install|auto) install_all ;;
  auth) change_auth "${2:-}" ;;
@@ -272,6 +303,7 @@ case "${1:-help}" in
  repair-sync) require_root; "$launcher" --repair-sync ;;
  check-config) require_root; "$launcher" --check-config ;;
  status|health-check) show_status ;;
- help|-h|--help) echo "Usage: $0 {install|auto|sync|repair-sync|check-config|launcher-update|status|health-check|help|auth https|auth ssh}" ;;
+ uninstall) uninstall_framework "${2:---dry-run}" ;;
+ help|-h|--help) echo "Usage: $0 {install|auto|sync|repair-sync|check-config|launcher-update|status|health-check|uninstall|help|auth https|auth ssh}" ;;
  *) die "Unknown action" ;;
 esac

@@ -44,9 +44,9 @@ cron_atom_match() {
     if [[ "$base" == "*" ]]; then
         lo=$min; hi=$max
     elif [[ "$base" =~ ^([0-9]+)-([0-9]+)$ ]]; then
-        lo=${BASH_REMATCH[1]}; hi=${BASH_REMATCH[2]}
+        lo=$((10#${BASH_REMATCH[1]})); hi=$((10#${BASH_REMATCH[2]}))
     elif [[ "$base" =~ ^[0-9]+$ ]]; then
-        lo=$base; hi=$base
+        lo=$((10#$base)); hi=$lo
     else
         return 1
     fi

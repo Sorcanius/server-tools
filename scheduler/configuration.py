@@ -2,6 +2,7 @@
 """Derive scheduler defaults from jobs.conf; use the shared file lifecycle."""
 import argparse
 import json
+import pwd
 from pathlib import Path
 import re
 import sys
@@ -31,6 +32,22 @@ def defaults(text):
             overrides[job + '.' + key] = value
     return tuple(''.join(f'{k}={json.dumps(v)}\n' for k,v in mapping.items()) for mapping in (groups, overrides))
 
+def valid_schedule(value):
+    fields = value.split()
+    if len(fields) != 5:
+        return False
+    for field, (lo, hi) in zip(fields, ((0,59),(0,23),(1,31),(1,12),(0,7))):
+        for atom in field.split(','):
+            match = re.fullmatch(r'(\*|[0-9]{1,2}(?:-[0-9]{1,2})?)(?:/([1-9][0-9]{0,2}))?', atom)
+            if not match:
+                return False
+            base = match.group(1)
+            if base != '*':
+                nums = [int(n) for n in base.split('-')]
+                if any(n < lo or n > hi for n in nums) or nums != sorted(nums):
+                    return False
+    return True
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=('sync','read'))
@@ -57,7 +74,7 @@ def main():
                     elif field == 'user':
                         valid = bool(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', value))
                     elif field == 'schedule':
-                        valid = len(value.split()) == 5 and all(re.fullmatch(r'[0-9*,/-]+', f) for f in value.split())
+                        valid = valid_schedule(value)
                     if not valid:
                         raise cfg.ConfigError('CONFIG_INVALID_VALUE', target, key=key)
                 result.append(values)

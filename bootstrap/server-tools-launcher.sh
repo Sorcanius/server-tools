@@ -192,9 +192,12 @@ sync_repo(){
     [[ $(git -C "$target" remote get-url origin 2>/dev/null) == "$repo" ]]; then
   timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never -C "$target" fetch --no-tags --prune "$repo" "+refs/heads/$branch:refs/remotes/origin/$branch" || { rc=$?; [[ $rc != 124 ]] || sync_error=SYNC_TIMEOUT; return "$rc"; }
   touch "$state/checkout-incomplete" || return 1
+  # No dispatch until the complete checkout and its tracked content are verified.
   git -C "$target" checkout -f -B "$branch" "refs/remotes/origin/$branch" &&
   git -C "$target" reset --hard "refs/remotes/origin/$branch" &&
-  git -C "$target" clean -ffdx || return 1
+  git -C "$target" clean -ffdx &&
+  git -C "$target" diff --quiet HEAD -- &&
+  [[ "$(git -C "$target" rev-parse HEAD)" == "$(git -C "$target" rev-parse "refs/remotes/origin/$branch")" ]] || return 1
  else
   if [[ -e "$target" ]]; then
    [[ -d "$target" && -z $(ls -A "$target") ]] || { echo "Unsafe or damaged checkout; manual inspection required" >&2; return 1; }
@@ -211,6 +214,7 @@ if (( config_ok )) && { [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]] ||
   printf '%s\n' "$now" > "$state/last-attempt"
   printf '%s\n' "$branch" > "$state/last-attempt-branch"
   if sync_repo; then
+   safe_tree "$target"
    rm -f -- "$state/checkout-incomplete"
    date +%s > "$state/last-success"
    echo "server-tools: sync successful (branch=$branch)"
@@ -241,6 +245,8 @@ if [[ $(git -C "$target" symbolic-ref --quiet --short HEAD) != "$branch" ]]; the
 fi
 flock -u 8
 report_framework framework_recovery branch
+# Retry outstanding sync recovery notifications even between regular fetches.
+if (( last >= attempt )) && [[ "$current_branch" == "$branch" ]]; then report_framework framework_recovery sync; fi
 flock -n -s 8 || exit 0
 if /usr/bin/bash "$target/bootstrap/dispatch.sh" 9>&-; then
  flock -u 8
