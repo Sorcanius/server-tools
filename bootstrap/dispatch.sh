@@ -62,8 +62,13 @@ if [[ ! -e "$local_jobs" ]]; then
 fi
 
 "$repo/bootstrap/apply-permissions.sh"
-# Publish only the revision, not access to root-only Git metadata.
+# Publish checkout metadata, not access to root-only Git metadata.
 install -d -o root -g root -m 755 /var/lib/server-tools/public
+branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)
+branch_tmp=$(mktemp /var/lib/server-tools/public/.branch.XXXXXX)
+printf '%s\n' "$branch" > "$branch_tmp"
+chmod 644 "$branch_tmp"
+mv -fT -- "$branch_tmp" /var/lib/server-tools/public/branch
 revision=$(git -C "$repo" rev-parse HEAD)
 revision_tmp=$(mktemp /var/lib/server-tools/public/.revision.XXXXXX)
 printf '%s\n' "$revision" > "$revision_tmp"

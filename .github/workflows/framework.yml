@@ -1,0 +1,24 @@
+name: Framework checks
+on:
+  push:
+    branches: [development, testing, main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y jq
+      - name: Shell syntax
+        run: git ls-files -z '*.sh' | xargs -0 -r -n1 bash -n
+      - name: Configuration and branch tests
+        run: |
+          sudo python3 -B tests/config.py
+          python3 -B tests/launcher-branch.py
+      - name: MQTT contract
+        run: bash tests/mqtt-contract.sh
+      - name: Clean checkout
+        run: test -z "$(git status --porcelain --untracked-files=all)"

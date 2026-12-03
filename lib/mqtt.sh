@@ -8,8 +8,17 @@ fi
 # Resolve the checkout from this library, not the caller's working directory.
 _mqtt_repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || _mqtt_repo=
 _mqtt_git_branch() {
-    [[ -n "$_mqtt_repo" && -d "$_mqtt_repo/.git" ]] || return 1
-    git -c safe.directory="$_mqtt_repo" -C "$_mqtt_repo" symbolic-ref --quiet --short HEAD 2>/dev/null
+    local branch
+    [[ -n "$_mqtt_repo" ]] || return 1
+    if branch=$(git -c safe.directory="$_mqtt_repo" -C "$_mqtt_repo" symbolic-ref --quiet --short HEAD 2>/dev/null); then
+        printf '%s\n' "$branch"
+        return 0
+    fi
+    # The installed checkout's Git metadata is intentionally root-only.
+    [[ "$_mqtt_repo" == /opt/server-tools && $EUID != 0 ]] || return 1
+    [[ -r /var/lib/server-tools/public/branch ]] || return 1
+    IFS= read -r branch < /var/lib/server-tools/public/branch || return 1
+    case "$branch" in main|testing|development) printf '%s\n' "$branch";; *) return 1;; esac
 }
 
 _mqtt_loaded=0
