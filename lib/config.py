@@ -323,16 +323,37 @@ def launcher_settings(defaults, target):
     return launcher_values(central, local or '', defaults, target), diagnostic
 
 
+def launcher_branch(target):
+    """Local-only release channel, independent of checkout defaults."""
+    raw, _ = read_secure(target, optional=True, gid=0, mode=0o600)
+    if raw is None:
+        return 'main'
+    values = parse(raw, target)
+    for key in values:
+        if key != 'branch':
+            raise ConfigError('CONFIG_INVALID_VALUE', target, key=key,
+                              expected='Only branch is supported')
+    branch = values.get('branch', 'main')
+    if branch not in ('main', 'testing', 'development'):
+        raise ConfigError('CONFIG_INVALID_VALUE', target, key='branch',
+                          expected='main, testing or development')
+    return branch
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['read', 'sync', 'launcher-settings'])
-    parser.add_argument('--defaults', required=True, type=Path)
+    parser.add_argument('action', choices=['read', 'sync', 'launcher-settings', 'launcher-branch'])
+    parser.add_argument('--defaults', type=Path)
     parser.add_argument('--local', required=True, type=Path)
     parser.add_argument('--gid', type=int)
     parser.add_argument('--mode', choices=['600', '640'], default='640')
     args = parser.parse_args()
+    if args.action != 'launcher-branch' and args.defaults is None:
+        parser.error('--defaults required for this action')
     try:
-        if args.action == 'sync':
+        if args.action == 'launcher-branch':
+            print(launcher_branch(args.local))
+        elif args.action == 'sync':
             if args.gid is None:
                 parser.error('--gid required for sync')
             print(sync(args.defaults, args.local, args.gid, int(args.mode, 8)))
