@@ -229,6 +229,41 @@ install_all(){
  if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then systemctl enable --now cron; else service cron start; fi
  echo "Installation finished. Configure /etc/server-tools/credentials/mqtt.env"
 }
+show_status(){
+ require_root
+ check_local
+ local rc=0 name value
+ echo "=== Effective configuration ==="
+ "$launcher" --check-config || rc=1
+ echo "=== Checkout ==="
+ git -C "$target" status --short --branch || rc=1
+ git -C "$target" log -1 --oneline || rc=1
+ echo "=== Synchronization state ==="
+ for name in last-success last-attempt last-attempt-branch; do
+  value=$(cat "/var/lib/server-tools/bootstrap/$name" 2>/dev/null || true)
+  if [[ "$name" != last-attempt-branch && "$value" =~ ^[0-9]{1,12}$ ]]; then
+   value=$(date -u -d "@$value" --iso-8601=seconds)
+  fi
+  printf '%s=%s\n' "$name" "${value:-unknown}"
+ done
+ for name in bootstrap/server-tools-launcher.sh lib/config.py; do
+  if [[ "$name" == bootstrap/* ]]; then value=$launcher; else value=$config_dir/config.py; fi
+  if cmp -s "$target/$name" "$value"; then
+   printf '%s=up-to-date\n' "$name"
+  else
+   printf '%s=update-required-or-missing\n' "$name"
+   rc=1
+  fi
+ done
+ echo "=== Cron ==="
+ if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
+  systemctl is-active cron || rc=1
+ else
+  service cron status || rc=1
+ fi
+ [[ -f /etc/cron.d/server-tools ]] || { echo "server-tools cron entry missing"; rc=1; }
+ return "$rc"
+}
 case "${1:-help}" in
  install|auto) install_all ;;
  auth) change_auth "${2:-}" ;;
@@ -236,7 +271,7 @@ case "${1:-help}" in
  sync) require_root; "$launcher" --sync-now ;;
  repair-sync) require_root; "$launcher" --repair-sync ;;
  check-config) require_root; "$launcher" --check-config ;;
- status) git -c safe.directory="$target" -C "$target" status --short --branch; git -C "$target" -c safe.directory="$target" log -1 --oneline ;;
- help|-h|--help) echo "Usage: $0 {install|auto|sync|repair-sync|check-config|launcher-update|status|help|auth https|auth ssh}" ;;
+ status|health-check) show_status ;;
+ help|-h|--help) echo "Usage: $0 {install|auto|sync|repair-sync|check-config|launcher-update|status|health-check|help|auth https|auth ssh}" ;;
  *) die "Unknown action" ;;
 esac

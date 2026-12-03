@@ -1,0 +1,32 @@
+# Framework-Checkliste vor dem ersten Release
+
+Geltungsbereich: Installation, Sync, Branches, Dateirechte, Konfiguration,
+Bibliotheken, Scheduler-Infrastruktur, Logs, Tests und Dokumentation.
+Fachliche Projekte, Tools, Services und Jobs bleiben separat.
+
+## Implementiert, Integrationstest erforderlich
+- Git-Ausführungsattribute an apply-permissions.sh angeglichen.
+- Python-Bytecode bei regulären Aufrufen und Tests unterdrückt.
+- Branch-Metadaten für nicht privilegierte MQTT-Sender über öffentliche Datei.
+- Gitignore, LF-Regeln und EditorConfig.
+- GitHub Actions: Offline-Framework-Tests.
+- Status/Health-Check und aktualisierte Hauptdokumentation.
+
+## Weitere Arbeitspakete
+- Zentrale Logrotation: Launcher und Joblogs, root-only; Langläufer mit offenen
+  Dateideskriptoren und vorhandene lokale Logrotate-Regeln berücksichtigen.
+- Framework-Fehlerbehandlung: strukturierte MQTT-Fehler auch bei Sync- und
+  Dispatcherfehlern; keine Ausführung von unvollständigem Checkout.
+- Konfigurationsverwaltung: Scheduler-Overrides und Credential-Dateien
+  getrennt prüfen; keine Auswertung beliebiger Shell-Daten durch neue Parser.
+- Abhängigkeiten: Bootstrap-Mindestpakete und zentralen Paketabgleich
+  unterscheiden; Paketfehler, APT-Locks und erneute Prüfung testen.
+- Sync-Abbruch während Reset/Checkout, Wiederanlauf und Sperren mit Langläufern
+  testen; atomare Checkout-Strategie erst nach Prüfung der Dienstpfade.
+- Launcher-Update bei Unterbrechung und Versionskonflikt testen.
+- Deinstallationskonzept: geplante Jobs stoppen, keine gemeinsam genutzten
+  Pakete entfernen, lokale Daten standardmäßig erhalten, Dry-Run.
+- Vor Release: Branch Protection und Release-Tags bewusst konfigurieren.
+
+Keine persönlichen Einstellungen oder Zugangsdaten ins Repository übernehmen.
+Freigabe erst nach Tests auf development und testing.
