@@ -100,18 +100,12 @@ unsichere Branch-Konfigurationen verhindern den normalen Lauf. Scheduler-Gruppen
 bleiben separat und lokale Dateien bleiben bei einem Branchwechsel erhalten;
 auf Testsystemen Gruppen und lokale Zugangsdaten vor dem ersten Lauf prüfen.
 
-Ein aktiver branch-Eintrag in sync.conf hat Vorrang. Fehlt er, wird eine
-vorhandene alte branch.conf weiterhin gelesen; ohne beide gilt main.
-Bei der Umstellung den bisherigen Wert explizit in sync.conf übernehmen,
-check-config prüfen und erst dann die alte branch.conf entfernen.
-Ältere Checkout-Versionen können branch als DEPRECATED markieren; der neue
-Launcher berücksichtigt diese Markierung weiterhin. Für eine bewusste Änderung
-einen aktiven branch-Eintrag setzen. Bei --repair-sync wird einmalig main
-verwendet; lokale Einstellungen bleiben erhalten.
+Die Branch-Auswahl erfolgt ausschließlich über sync.conf. Ohne aktiven
+branch-Eintrag gilt main. Bei --repair-sync wird einmalig main verwendet;
+lokale Einstellungen bleiben erhalten.
 
 Launcher und Bibliothek müssen ausdrücklich gemeinsam mit launcher-update
-aktualisiert werden. Bis dahin verwendet der alte Launcher branch.conf.
-Eine Neuinstallation beginnt weiterhin auf main.
+aktualisiert werden. Eine Neuinstallation beginnt auf main.
 
 Offline-Tests:
 ```bash
