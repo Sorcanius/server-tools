@@ -287,7 +287,7 @@ def sync(defaults, target, gid, mode=0o640):
 
 
 # Bootstrap recovery defaults, deliberately independent of the checkout.
-LAUNCHER_DEFAULTS = 'interval_seconds=3600\nretry_seconds=300\nnetwork_timeout_seconds=120\n'
+LAUNCHER_DEFAULTS = 'interval_seconds=3600\nretry_seconds=300\nnetwork_timeout_seconds=120\nbranch=main\n'
 LAUNCHER_KEYS = ('interval_seconds', 'retry_seconds', 'network_timeout_seconds')
 
 
@@ -324,36 +324,10 @@ def launcher_settings(defaults, target):
 
 
 def launcher_branch(target):
-    """Local-only release channel, independent of checkout defaults."""
+    """Select the local release channel from sync.conf, defaulting to main."""
     raw, _ = read_secure(target, optional=True, gid=0, mode=0o600)
-    if raw is None:
-        return 'main'
-    values = parse(raw, target)
-    for key in values:
-        if key != 'branch':
-            raise ConfigError('CONFIG_INVALID_VALUE', target, key=key,
-                              expected='Only branch is supported')
+    values = parse(raw or '', target, allowed={'branch'})
     branch = values.get('branch', 'main')
-    if branch not in ('main', 'testing', 'development'):
-        raise ConfigError('CONFIG_INVALID_VALUE', target, key='branch',
-                          expected='main, testing or development')
-    return branch
-
-
-def launcher_sync_branch(target, legacy):
-    """Select channel from sync.conf, with legacy and old-checkout recovery."""
-    raw, _ = read_secure(target, optional=True, gid=0, mode=0o600)
-    raw = raw or ''
-    values = parse(raw, target, allowed={'branch'})
-    if 'branch' not in values:
-        # Older dispatchers mark unknown active keys as deprecated.
-        recovered = '\n'.join(line[len('# DEPRECATED: '):]
-                              for line in raw.splitlines()
-                              if line.startswith('# DEPRECATED: '))
-        values = parse(recovered, target, allowed={'branch'})
-    if 'branch' not in values:
-        return launcher_branch(legacy)
-    branch = values['branch']
     if branch not in ('main', 'testing', 'development'):
         raise ConfigError('CONFIG_INVALID_VALUE', target, key='branch',
                           expected='main, testing or development')
@@ -364,7 +338,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['read', 'sync', 'launcher-settings', 'launcher-branch'])
     parser.add_argument('--defaults', type=Path)
-    parser.add_argument('--legacy', type=Path)
     parser.add_argument('--local', required=True, type=Path)
     parser.add_argument('--gid', type=int)
     parser.add_argument('--mode', choices=['600', '640'], default='640')
@@ -373,8 +346,7 @@ def main():
         parser.error('--defaults required for this action')
     try:
         if args.action == 'launcher-branch':
-            print(launcher_sync_branch(args.local, args.legacy) if args.legacy is not None
-                  else launcher_branch(args.local))
+            print(launcher_branch(args.local))
         elif args.action == 'sync':
             if args.gid is None:
                 parser.error('--gid required for sync')
