@@ -56,28 +56,7 @@ if ! /usr/bin/python3 -I -B "$repo/jobs/pv-forecast/forecast.py" sync; then
     echo "server-tools: pv-forecast configuration sync failed" >&2
 fi
 
-groups=/etc/server-tools/scheduler/scheduler-groups.conf
-if [[ ! -e "$groups" ]]; then
-    install -o root -g root -m 600 /dev/null "$groups"
-    printf '%s\n' '# Local server-tools job-group opt-in. New groups default to disabled.' > "$groups"
-fi
-
-while IFS= read -r group; do
-    [[ "$group" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || continue
-    if ! grep -Eq "^[[:space:]]*${group}=" "$groups"; then
-        printf '%s=disabled\n' "$group" >> "$groups"
-    fi
-done < <(awk -F'|' '$0 !~ /^#/ && NF>=2 {print $2}' "$repo/config/jobs.conf" | sort -u)
-
-local_jobs=/etc/server-tools/scheduler/jobs.local.conf
-if [[ ! -e "$local_jobs" ]]; then
-    (umask 077
-        {
-            echo '# Optional local job overrides. See /opt/server-tools/config/jobs.local.conf.example'
-            echo '# Leave empty to use central defaults.'
-        } > "$local_jobs"
-    )
-fi
+framework_step scheduler-config CONFIG_SYNC_FAILED "Scheduler configuration synchronization failed" /usr/bin/python3 -I -B "$repo/scheduler/configuration.py" sync
 
 framework_step permissions PERMISSION_FAILED "Permission enforcement failed" "$repo/bootstrap/apply-permissions.sh"
 # Publish checkout metadata, not access to root-only Git metadata.

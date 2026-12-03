@@ -20,30 +20,14 @@ bool_true() {
     case "${1,,}" in 1|true|yes|on|enabled) return 0 ;; *) return 1 ;; esac
 }
 
+configuration=$(/usr/bin/python3 -I -B "$repo/scheduler/configuration.py" read) || exit 1
 group_enabled() {
-    local group=$1 value
-    [[ -r "$groups_file" ]] || return 1
-    value=$(awk -F= -v k="$group" '
-        $0 !~ /^[[:space:]]*#/ && $1==k {v=$2}
-        END {gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); print v}
-    ' "$groups_file")
+    local value
+    value=$(jq -er --arg key "$1" '.groups[$key] // empty' <<< "$configuration") || return 1
     bool_true "$value"
 }
-
 override_value() {
-    local job=$1 field=$2
-    [[ -r "$overrides_file" ]] || return 1
-    awk -F= -v k="$job.$field" '
-        $0 !~ /^[[:space:]]*#/ && index($0,"=")>0 {
-            key=$1
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-            if (key==k) {
-                sub(/^[^=]*=/, "")
-                v=$0
-            }
-        }
-        END { if (v!="") print v }
-    ' "$overrides_file"
+    jq -er --arg key "$1.$2" '.jobs[$key] // empty' <<< "$configuration"
 }
 
 cron_atom_match() {

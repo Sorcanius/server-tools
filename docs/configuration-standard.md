@@ -175,3 +175,7 @@ Die drei Sync-Parameter müssen positive ganze Sekunden zwischen 1 und 999999 se
 Launcher-Diagnosen werden lokal ausgegeben und bei vorhandenem vertrauenswürdigem Checkout über die vorhandene MQTT-Bibliothek unter dem Service `server-tools-launcher` best-effort veröffentlicht (maximal 10 Sekunden je Meldung). Bei nicht verwendbarem MQTT bleibt das lokale Log. Der allgemeine MQTT-Fehlermeldeadapter für alle Konfigurationsverbraucher bleibt ein gesonderter Integrationsschritt. Die bestehenden Shell-ENV-Verbraucher werden in diesem Schritt nicht migriert.
 
 Tests: `python3 -B tests/config.py`, anschließend auf dem Zielgerät nach explizitem `launcher-update` die Befehle `check-config`, `sync` und bei Bedarf `repair-sync` prüfen.
+
+### Migration Scheduler
+
+Die Gruppen und Job-Overrides werden aus config/jobs.conf abgeleitet und durch lib/config.py gepflegt. Gruppen bleiben standardmäßig deaktiviert. Der Scheduler liest die effektiven Werte als JSON aus der gemeinsamen Bibliothek; bestehende aktive Freigaben bleiben erhalten. Ungültige bekannte Overrides führen zum Abbruch des Scheduler-Laufs. Die Cron-Auswertung bleibt beim Scheduler. MQTT-ENV-Dateien behalten bis zur gesonderten Verbraucherprüfung ihre bisherige Syntax.

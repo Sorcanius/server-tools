@@ -231,7 +231,7 @@ def sync_lock(target):
         yield
 
 
-def sync(defaults, target, gid, mode=0o640):
+def sync(defaults, target, gid, mode=0o640, *, central_text=None):
     """Root-only reconciliation; caller provisions trusted parent directories.
 
     Existing files with excessive permissions are rejected, not silently fixed.
@@ -245,7 +245,7 @@ def sync(defaults, target, gid, mode=0o640):
         if defaults == target:
             raise OSError('Defaults and target must differ')
         with sync_lock(target):
-            central, _ = read_secure(defaults)
+            central = central_text if central_text is not None else read_secure(defaults)[0]
             old, before = read_secure(target, optional=True, gid=gid, mode=mode)
             new = reconcile(central, old, defaults, target)
             if new == old:
