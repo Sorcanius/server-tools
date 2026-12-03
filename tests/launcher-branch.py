@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 """Offline tests for the release channel in sync.conf."""
+import sys
+sys.dont_write_bytecode = True
 import importlib.util
 from pathlib import Path
 import unittest

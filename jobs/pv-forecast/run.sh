@@ -8,7 +8,7 @@ source "$repo/lib/mqtt.sh"
 mqtt_load_config
 _mqtt_bool_true "$MQTT_NEW_ENABLED" || exit 0
 _mqtt_configured_host "$MQTT_HOST" || { echo "pv-forecast: MQTT host not configured" >&2; exit 1; }
-if output=$(/usr/bin/python3 -I "$repo/jobs/pv-forecast/forecast.py" forecast); then
+if output=$(/usr/bin/python3 -I -B "$repo/jobs/pv-forecast/forecast.py" forecast); then
     MQTT_STATIC_SYSTEM=$(mqtt_system_snapshot)
     MQTT_STATIC_HOSTNAME=$(jq -er '.hostname' <<< "$MQTT_STATIC_SYSTEM")
     while IFS= read -r details; do
