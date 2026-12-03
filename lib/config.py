@@ -340,10 +340,31 @@ def launcher_branch(target):
     return branch
 
 
+def launcher_sync_branch(target, legacy):
+    """Select channel from sync.conf, with legacy and old-checkout recovery."""
+    raw, _ = read_secure(target, optional=True, gid=0, mode=0o600)
+    raw = raw or ''
+    values = parse(raw, target, allowed={'branch'})
+    if 'branch' not in values:
+        # Older dispatchers mark unknown active keys as deprecated.
+        recovered = '\n'.join(line[len('# DEPRECATED: '):]
+                              for line in raw.splitlines()
+                              if line.startswith('# DEPRECATED: '))
+        values = parse(recovered, target, allowed={'branch'})
+    if 'branch' not in values:
+        return launcher_branch(legacy)
+    branch = values['branch']
+    if branch not in ('main', 'testing', 'development'):
+        raise ConfigError('CONFIG_INVALID_VALUE', target, key='branch',
+                          expected='main, testing or development')
+    return branch
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['read', 'sync', 'launcher-settings', 'launcher-branch'])
     parser.add_argument('--defaults', type=Path)
+    parser.add_argument('--legacy', type=Path)
     parser.add_argument('--local', required=True, type=Path)
     parser.add_argument('--gid', type=int)
     parser.add_argument('--mode', choices=['600', '640'], default='640')
@@ -352,7 +373,8 @@ def main():
         parser.error('--defaults required for this action')
     try:
         if args.action == 'launcher-branch':
-            print(launcher_branch(args.local))
+            print(launcher_sync_branch(args.local, args.legacy) if args.legacy is not None
+                  else launcher_branch(args.local))
         elif args.action == 'sync':
             if args.gid is None:
                 parser.error('--gid required for sync')
