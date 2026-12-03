@@ -119,7 +119,7 @@ mqtt_build_event() {
         def db_keys($s):
             if $s == "heartbeat" then ["uptime_seconds","server_tools_commit","interval_seconds"]
             elif $s == "pv-forecast" then ["forecast_id","generated_at_utc","forecast_date","provider","model_version","intervals","energy_wh","peak_w","peak_start_utc","complete_day","error_code","config_parameter","config_file","config_line","expected","action"]
-            elif $s == "server-tools-launcher" then ["error_code","config_parameter","config_file","config_line","expected","action"]
+            elif $s == "server-tools-launcher" then ["error_code","config_parameter","config_file","config_line","expected","action","stage","recovered_error_code"]
             elif $s == "debian-update" then ["updated","step","error"]
             elif $s == "mount-check" then ["repaired","failed","legacy_status","checked","reason"]
             elif $s == "project-zomboid" then ["available_version","installed_version","mod_check","mod_result","reasons","update_type","error"]
