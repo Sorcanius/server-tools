@@ -99,6 +99,51 @@ _mqtt_pub() { echo 'Unexpected publish' >&2; return 0; }
 if mqtt_publish_prepared "$(jq -c '.service.name = "bad/service"' <<< "$payload")"; then exit 1; fi
 if mqtt_publish_prepared "$(jq -c '.system.fqdn = null' <<< "$payload")"; then exit 1; fi
 if mqtt_publish_prepared "$(jq -c '.db.db_version = 999' <<< "$payload")"; then exit 1; fi
+# Invalid timestamps must never reach the publisher, including old queue
+# events projected onto the new contract. Count attempts to catch bypasses.
+for mutation in \
+    'del(.db.time)' \
+    '.db.time = null' \
+    '.db.time = 123' \
+    '.db.time = ""' \
+    'del(.system.timestamp_utc)' \
+    '.db.time = "2001-01-01T00:00:00+00:00"' \
+    '.db.time = .system.timestamp_utc = "invalid"' \
+    '.db.time = .system.timestamp_utc = "2026-02-29T12:34:56+00:00"' \
+    '.db.time = .system.timestamp_utc = "2026-04-31T12:34:56+00:00"' \
+    '.db.time = .system.timestamp_utc = "1900-02-29T12:34:56Z"' \
+    '.db.time = .system.timestamp_utc = "0000-01-01T12:34:56Z"' \
+    '.db.time = .system.timestamp_utc = "2026-01-01T24:00:00Z"' \
+    '.db.time = .system.timestamp_utc = "2026-01-01T12:60:00Z"' \
+    '.db.time = .system.timestamp_utc = "2026-01-01T12:34:60Z"' \
+    '.db.time = .system.timestamp_utc = "2026-01-01T12:34:56+01:00"' \
+    '.db.time = .system.timestamp_utc = "2026-01-01T12:34:56Z\n"'; do
+    if mqtt_publish_prepared "$(jq -c "$mutation" <<< "$payload")" >/dev/null 2>&1; then
+        echo "Invalid time accepted: $mutation" >&2
+        exit 1
+    fi
+done
+if mqtt_publish_prepared "$(jq -c 'del(.system.timestamp_utc)' <<< "$legacy")" >/dev/null 2>&1; then exit 1; fi
+if mqtt_publish_prepared "$(jq -c '.system.timestamp_utc = "2026-02-30T00:00:00Z"' <<< "$legacy")" >/dev/null 2>&1; then exit 1; fi
+# A valid historical timestamp is preserved exactly, not refreshed on retry.
+for timestamp in '2000-02-29T12:34:56Z' '2024-02-29T00:00:00+00:00'; do
+    historical=$(jq -c --arg time "$timestamp" '.db.time = .system.timestamp_utc = $time' <<< "$payload")
+    _mqtt_pub() { [[ "$7" == "$historical" ]]; }
+    mqtt_publish_prepared "$historical"
+done
+# Creation itself must fail closed (also used by the direct Pi-hole publisher).
+(
+    date() {
+        if [[ "$*" == "-u --iso-8601=seconds" ]]; then
+            printf '%s\n' '2026-02-30T00:00:00+00:00'
+        else
+            command date "$@"
+        fi
+    }
+    if mqtt_build_event info pihole-dns2mqtt Test 0 '{}' >/dev/null 2>&1; then exit 1; fi
+    date() { return 1; }
+    if mqtt_build_event info heartbeat Test 0 '{}' >/dev/null 2>&1; then exit 1; fi
+)
 _mqtt_git_branch() { return 1; }
 payload=$(mqtt_build_event info heartbeat Test 0 '{}')
 jq -e '.system.git_branch == null and .db.git_branch == null and (.system | has("git_branch")) and (.db | has("git_branch"))' <<< "$payload" >/dev/null

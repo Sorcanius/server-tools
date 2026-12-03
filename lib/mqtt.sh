@@ -105,6 +105,24 @@ _mqtt_db_filter='
         elif $s == "pi-usb-disk-check" then {"disk_serial":"disk_serial","disk_model":"disk_model","disk_index":"disk_index","disk_count":"disk_count","step":"step","step_name":"step_name","step_count":"step_count","mode":"mode","event_type":"event_type","step_status":"step_status","result":"result","elapsed_seconds":"elapsed_s","progress_percent":"progress_pct","estimated_total_seconds":"estimated_total_s","eta_seconds":"eta_s","offset_bytes":"offset_bytes","total_bytes":"total_bytes","rate_bytes_per_second":"rate_bytes_s","phase":"phase","result_grade":"result_grade","smart_health":"smart_health","reallocated":"reallocated","pending":"pending","uncorrectable":"uncorrectable","crc_errors":"crc_errors","final_long_exit_code":"final_long_exit_code","destructive_test":"destructive_test","information":"information","log_path":"log_path","success_count":"success_count","failed_count":"failed_count","legacy_queue":"legacy_queue","previous_marker":"previous_marker","initial_long_exit_code":"initial_long_exit_code","progress_interval_seconds":"progress_interval_s","disconnect_grace_seconds":"disconnect_grace_s","chunk_mib":"chunk_mib","smart_restart_count":"smart_restart_count","max_smart_restarts":"max_smart_restarts"}
         elif $s == "pihole-dns2mqtt" then {"timestamp":"query_timestamp","request_id":"request_id","client":"client","client_id":"client_id","client_ip":"client_ip","client_mac":"client_mac","domain":"domain","query_type":"query_type","target":"target"}
         else {} end;
+    # Validate the actual calendar date as well as the UTC timestamp format.
+    # Do not let a parser normalize impossible dates into a different day.
+    def valid_utc_time:
+        if type != "string" then false
+        else
+            (capture("\\A(?<y>[0-9]{4})-(?<m>0[1-9]|1[0-2])-(?<d>0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:Z|\\+00:00)\\z")
+             | map_values(tonumber)
+             | . as $date
+             | (if .m == 2 then
+                    if (.y % 400 == 0 or (.y % 4 == 0 and .y % 100 != 0)) then 29 else 28 end
+                elif (.m == 4 or .m == 6 or .m == 9 or .m == 11) then 30 else 31 end) as $days
+             | ($date.y >= 1 and $date.d <= $days)) // false
+        end;
+    def require_event_time:
+        if (.db.time | valid_utc_time) and (.db.time == .system.timestamp_utc)
+        then .
+        else error("INVALID_EVENT_TIME: db.time must equal a valid UTC creation timestamp")
+        end;
     def project_db:
         . as $event
         | {db_version:2,event_id:.event_id,time:.system.timestamp_utc,
@@ -140,7 +158,7 @@ mqtt_build_event() {
         hostname_short=$(jq -er '.hostname' <<< "$system_json") || return 1
     fi
     git_branch=$(_mqtt_git_branch) || git_branch=""
-    ts_utc=$(date -u --iso-8601=seconds)
+    ts_utc=$(date -u --iso-8601=seconds) || return 1
     ts_local=$(date --iso-8601=seconds)
     event_id="${hostname_short}-$(date +%s%N)-${BASHPID}-$RANDOM"
     jq -cen --argjson details "$details_json" --argjson system "$system_json" \
@@ -153,7 +171,7 @@ mqtt_build_event() {
          system:($system + {git_branch:(if $git_branch=="" then null else $git_branch end),timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
          service:{name:$service},
          details:($details + {category:$category,message:$message,exit_code:$exit_code})}
-        | project_db end'
+        | project_db | require_event_time end'
 }
 
 # Stable component names are independent of their repository directory.
@@ -181,7 +199,10 @@ mqtt_publish_prepared() {
     # Migrate old queued events from the original envelope, not from current
     # host state; preserve original ID, timestamps and any unknown metadata.
     if [[ "$db_version" == 1 ]]; then
-        payload=$(jq -ce "$_mqtt_db_filter"'project_db' <<< "$payload") || return 1
+        payload=$(jq -ce "$_mqtt_db_filter"'project_db | require_event_time' <<< "$payload") || return 1
+    else
+        # Reject malformed prepared events without changing their timestamp.
+        jq -e "$_mqtt_db_filter"'require_event_time | true' <<< "$payload" >/dev/null || return 1
     fi
     _mqtt_pub "$MQTT_HOST" "$MQTT_PORT" "$MQTT_USER" "$MQTT_PASSWORD" 1 "$topic" "$payload"
 }
