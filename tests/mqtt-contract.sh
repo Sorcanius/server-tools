@@ -32,6 +32,7 @@ check() {
 check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
  '.db.details_uptime_seconds == 123 and .db.details_interval_seconds == 300 and .details.future.x == 1 and (.db | has("details_future") | not)'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.details_category == "debug" and .details.diagnostic == "test" and (.db | has("details_diagnostic") | not)'
+check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '.db.details_intervals[0].energy_wh == 25 and .db.details_energy_wh == 25 and .db.details_complete_day == false and (.db | has("details_latitude") | not)'
 check debian-update success 0 '{"updated":true}' '.db.details_updated == true'
 check debian-update error 100 '{"step":"apt update","error":"test"}' '.db.details_step == "apt update" and .db.details_error == "test"'
 check mount-check warning 0 '{"repaired":["/mnt/a"],"failed":[],"legacy_status":0,"checked":2,"reason":"mountpoints_repaired"}' \

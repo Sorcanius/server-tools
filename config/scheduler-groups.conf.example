@@ -3,3 +3,4 @@
 # Enable only the groups this device should execute.
 base=disabled
 project-zomboid=disabled
+pv-forecast=disabled
