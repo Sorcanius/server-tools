@@ -7,18 +7,24 @@ fi
 
 # Resolve the checkout from this library, not the caller's working directory.
 _mqtt_repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || _mqtt_repo=
-_mqtt_git_branch() {
-    local branch
-    [[ -n "$_mqtt_repo" ]] || return 1
-    if branch=$(git -c safe.directory="$_mqtt_repo" -C "$_mqtt_repo" symbolic-ref --quiet --short HEAD 2>/dev/null); then
-        printf '%s\n' "$branch"
-        return 0
-    fi
-    # The installed checkout's Git metadata is intentionally root-only.
-    [[ "$_mqtt_repo" == /opt/server-tools && $EUID != 0 ]] || return 1
-    [[ -r /var/lib/server-tools/public/branch ]] || return 1
-    IFS= read -r branch < /var/lib/server-tools/public/branch || return 1
+# Installed non-root senders cannot read .git (by design).
+# Read the actual checked-out branch from root-published metadata, never
+# the requested branch or a guessed default from sync.conf.
+_mqtt_read_branch_file() {
+    local branch file=$1
+    [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
+    IFS= read -r branch < "$file" || return 1
     case "$branch" in main|testing|development) printf '%s\n' "$branch";; *) return 1;; esac
+}
+_mqtt_git_branch() {
+    [[ -n "$_mqtt_repo" ]] || return 1
+    if [[ "$_mqtt_repo" == /opt/server-tools && $EUID != 0 ]]; then
+        _mqtt_read_branch_file /var/lib/server-tools/public/branch
+        return
+    fi
+    # Do not accidentally resolve the branch of an enclosing Git repository.
+    [[ -e "$_mqtt_repo/.git" ]] || return 1
+    git -c safe.directory="$_mqtt_repo" -C "$_mqtt_repo" symbolic-ref --quiet --short HEAD 2>/dev/null
 }
 
 _mqtt_loaded=0
@@ -86,7 +92,38 @@ mqtt_system_snapshot() {
         '{hostname:$hostname,fqdn:$fqdn,user:$user,ip:(if $ip=="" then null else $ip end),mac:(if $mac=="" then null else $mac end),os:(if $os=="" then null else $os end),kernel:$kernel,arch:$arch}'
 }
 
-# The explicit allowlists below are the versioned database contract.
+# Explicit source-detail -> SQL-column mapping. No structural prefixes.
+# Keep the mapping injective and disjoint from the common columns.
+_mqtt_db_filter='
+    def db_fields($s):
+        if $s == "heartbeat" then {"uptime_seconds":"uptime_s","server_tools_commit":"git_commit","interval_seconds":"interval_s"}
+        elif $s == "pv-forecast" then {"forecast_id":"forecast_id","generated_at_utc":"generated_at_utc","forecast_date":"forecast_date","provider":"provider","model_version":"model_version","intervals":"intervals","energy_wh":"energy_wh","peak_w":"peak_w","peak_start_utc":"peak_start_utc","complete_day":"complete_day","error_code":"error_code","config_parameter":"config_parameter","config_file":"config_file","config_line":"config_line","expected":"expected","action":"action"}
+        elif $s == "server-tools-launcher" then {"error_code":"error_code","config_parameter":"config_parameter","config_file":"config_file","config_line":"config_line","expected":"expected","action":"action","stage":"stage","recovered_error_code":"recovered_error_code"}
+        elif $s == "debian-update" then {"updated":"updated","step":"step","error":"error"}
+        elif $s == "mount-check" then {"repaired":"repaired","failed":"failed","legacy_status":"legacy_status","checked":"checked","reason":"reason"}
+        elif $s == "project-zomboid" then {"available_version":"available_version","installed_version":"installed_version","mod_check":"mod_check","mod_result":"mod_result","reasons":"reasons","update_type":"update_type","error":"error"}
+        elif $s == "pi-usb-disk-check" then {"disk_serial":"disk_serial","disk_model":"disk_model","disk_index":"disk_index","disk_count":"disk_count","step":"step","step_name":"step_name","step_count":"step_count","mode":"mode","event_type":"event_type","step_status":"step_status","result":"result","elapsed_seconds":"elapsed_s","progress_percent":"progress_pct","estimated_total_seconds":"estimated_total_s","eta_seconds":"eta_s","offset_bytes":"offset_bytes","total_bytes":"total_bytes","rate_bytes_per_second":"rate_bytes_s","phase":"phase","result_grade":"result_grade","smart_health":"smart_health","reallocated":"reallocated","pending":"pending","uncorrectable":"uncorrectable","crc_errors":"crc_errors","final_long_exit_code":"final_long_exit_code","destructive_test":"destructive_test","information":"information","log_path":"log_path","success_count":"success_count","failed_count":"failed_count","legacy_queue":"legacy_queue","previous_marker":"previous_marker","initial_long_exit_code":"initial_long_exit_code","progress_interval_seconds":"progress_interval_s","disconnect_grace_seconds":"disconnect_grace_s","chunk_mib":"chunk_mib","smart_restart_count":"smart_restart_count","max_smart_restarts":"max_smart_restarts"}
+        elif $s == "pihole-dns2mqtt" then {"timestamp":"query_timestamp","request_id":"request_id","client":"client","client_id":"client_id","client_ip":"client_ip","client_mac":"client_mac","domain":"domain","query_type":"query_type","target":"target"}
+        else {} end;
+    def project_db:
+        . as $event
+        | {db_version:2,event_id:.event_id,time:.system.timestamp_utc,
+           hostname:.system.hostname,fqdn:.system.fqdn,username:.system.user,
+           ip:.system.ip,mac:.system.mac,os:.system.os,kernel:.system.kernel,
+           arch:.system.arch,git_branch:.system.git_branch,
+           timezone_offset:.system.timezone_offset,
+           category:.details.category,message:.details.message,exit_code:.details.exit_code} as $common
+        | db_fields(.service.name) as $mapping
+        | ($mapping | to_entries | map(.value)) as $columns
+        | if (($columns | unique | length) != ($columns | length)
+              or any($columns[]; . as $key | $common | has($key)))
+          then error("database column mapping collision")
+          else
+            ($event.details | with_entries(select(.key as $key | $mapping | has($key)) | .key = $mapping[.key])) as $specific
+            | $event + {db:($common + $specific)}
+          end;
+'
+
 # Adding a field to details alone does not add a database column.
 mqtt_build_event() {
     local category=$1 service=$2 message=$3 exit_code=$4
@@ -110,30 +147,13 @@ mqtt_build_event() {
         --arg event_id "$event_id" --arg git_branch "$git_branch" --arg timestamp_utc "$ts_utc" \
         --arg timestamp_local "$ts_local" --arg timezone_offset "$(date +%:z)" \
         --arg service "$service" --arg category "$category" --arg message "$message" \
-        --argjson exit_code "$exit_code" '
-        def select_keys($keys): with_entries(select(.key as $k | $keys | index($k) != null));
-        def prefix($p): with_entries(.key |= ($p + .));
-        def db_keys($s):
-            if $s == "heartbeat" then ["uptime_seconds","server_tools_commit","interval_seconds"]
-            elif $s == "pv-forecast" then ["forecast_id","generated_at_utc","forecast_date","provider","model_version","intervals","energy_wh","peak_w","peak_start_utc","complete_day","error_code","config_parameter","config_file","config_line","expected","action"]
-            elif $s == "server-tools-launcher" then ["error_code","config_parameter","config_file","config_line","expected","action","stage","recovered_error_code"]
-            elif $s == "debian-update" then ["updated","step","error"]
-            elif $s == "mount-check" then ["repaired","failed","legacy_status","checked","reason"]
-            elif $s == "project-zomboid" then ["available_version","installed_version","mod_check","mod_result","reasons","update_type","error"]
-            elif $s == "pi-usb-disk-check" then ["disk_serial","disk_model","disk_index","disk_count","step","step_name","step_count","mode","event_type","step_status","result","elapsed_seconds","progress_percent","estimated_total_seconds","eta_seconds","offset_bytes","total_bytes","rate_bytes_per_second","phase","result_grade","smart_health","reallocated","pending","uncorrectable","crc_errors","final_long_exit_code","destructive_test","information","log_path","success_count","failed_count","legacy_queue","previous_marker","initial_long_exit_code","progress_interval_seconds","disconnect_grace_seconds","chunk_mib","smart_restart_count","max_smart_restarts"]
-            elif $s == "pihole-dns2mqtt" then ["timestamp","request_id","client","client_id","client_ip","client_mac","domain","query_type","target"]
-            else [] end;
+        --argjson exit_code "$exit_code" "$_mqtt_db_filter"'
         if ($details | type) != "object" then error("details must be an object") else
         {schema_version:2,event_id:$event_id,
          system:($system + {git_branch:(if $git_branch=="" then null else $git_branch end),timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
          service:{name:$service},
          details:($details + {category:$category,message:$message,exit_code:$exit_code})}
-        | . + {db: (
-            {db_schema_version:1,schema_version:.schema_version,event_id:.event_id}
-            + (.system | select_keys(["hostname","fqdn","user","timestamp_utc","timestamp_local","timezone_offset","ip","mac","os","kernel","arch","git_branch"]) | prefix("system_"))
-            + {service_name:.service.name}
-            + (.details | select_keys(["category","message","exit_code"] + db_keys($service)) | prefix("details_"))
-        )} end'
+        | project_db end'
 }
 
 # Stable component names are independent of their repository directory.
@@ -151,12 +171,18 @@ mqtt_publish_prepared() {
     mqtt_load_config || return 1
     _mqtt_bool_true "$MQTT_NEW_ENABLED" || return 1
     _mqtt_configured_host "$MQTT_HOST" || return 1
-    local payload=$1 topic parts service category fqdn
+    local payload=$1 topic parts service category fqdn db_version
     parts=$(jq -er 'select(.schema_version == 2 and (.db | type) == "object") |
         [.service.name, .details.category, .system.fqdn] |
         select(all(.[]; type == "string" and length > 0)) | @tsv' <<< "$payload") || return 1
     IFS=$'\t' read -r service category fqdn <<< "$parts" || return 1
     topic=$(mqtt_topic "$service" "$category" "$fqdn") || return 1
+    db_version=$(jq -er 'if .db.db_version == 2 then 2 elif .db.db_schema_version == 1 then 1 else error("unsupported DB version") end' <<< "$payload") || return 1
+    # Migrate old queued events from the original envelope, not from current
+    # host state; preserve original ID, timestamps and any unknown metadata.
+    if [[ "$db_version" == 1 ]]; then
+        payload=$(jq -ce "$_mqtt_db_filter"'project_db' <<< "$payload") || return 1
+    fi
     _mqtt_pub "$MQTT_HOST" "$MQTT_PORT" "$MQTT_USER" "$MQTT_PASSWORD" 1 "$topic" "$payload"
 }
 

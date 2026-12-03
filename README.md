@@ -146,10 +146,10 @@ Alle server-tools-Sender verwenden das Ereignisformat `schema_version: 2` unter 
 - `service.name`: repositoryweit eindeutiger, stabiler Komponentenname (Kleinbuchstaben, Zahlen, Bindestriche); erste Topic-Ebene nach `server-tools`. Unabhängig von der Einordnung als Job, Service, Tool oder Projekt. SQL-Tabellenname durch Ersetzen von Bindestrichen mit Unterstrichen.
 - `details`: unveränderte fachliche Daten inklusive category, message und exit_code.
 - Zulässige Ereigniskategorien: `critical`, `error`, `warning`, `success`, `heartbeat`, `info`, `unknown`, `debug`. `debug` ist für technische Diagnoseinformationen vorgesehen. Bestehende Sender und ihre Kategorien bleiben unverändert.
-- `db`: ausschließlich freigegebene Spalten, flach auf erster Ebene; gemeinsame Felder mit `system_`, `service_` und `details_`. Die expliziten Allowlisten in `lib/mqtt.sh` sind der DB-Vertrag (`db_schema_version: 1`). Neue Details werden erst durch bewusste Freigabe gespeichert. Feldnamen, Bedeutung, Einheit und Datentyp sind stabil zu halten. Objekte und Arrays innerhalb von db sind als JSONB zu speichern, nicht rekursiv aufzulösen. Nullwerte bleiben null; der Empfänger muss Typen bei der Tabellenerstellung eindeutig bestimmen.
-- Zeitstempel im Payload sind ISO-8601-Strings; der Empfänger entscheidet über die SQL-Typen und fügt die TimescaleDB-Zeitspalte hinzu.
-- MQTT QoS 1 ohne Retain für Jobs, Heartbeat und Disk-Check. Pi-hole behält seinen persistenten QoS-0-Publisher und kennzeichnet den Zielstream in `details.target` / `db.details_target`.
-- Disk-Check speichert vollständige MQTT-Ereignisse lokal vor dem Publish und behält bei Wiederholung event_id und Zeitstempel. QoS 1 kann Duplikate verursachen. Alte Text-Queue-Dateien werden mit Kennzeichen `details_legacy_queue` übernommen; deren ursprünglicher Ereigniszeitpunkt ist nicht rekonstruierbar.
+- `db`: ausschließlich freigegebene, flache SQL-Spaltennamen ohne redundante Strukturpräfixe. Der versionierte DB-Vertrag (`db_version: 2`) und die expliziten Quellfeld-/Spaltenzuordnungen gelten für alle aktuellen und zukünftigen Sender. Siehe [Datenbankvertrag](docs/database-contract.md). JSONB für Objekte/Arrays; native Typen und null erhalten.
+- `db.time` ist der UTC-Ereigniszeitpunkt aus `system.timestamp_utc` als ISO-8601-String, in SQL als timestamptz speichern; nicht durch Empfangszeit ersetzen. Service und MQTT-Schemaversion bleiben außerhalb von db.
+- MQTT QoS 1 ohne Retain für Jobs, Heartbeat und Disk-Check. Pi-hole behält seinen persistenten QoS-0-Publisher und kennzeichnet den Zielstream in `details.target` / `db.target`.
+- Disk-Check speichert vollständige MQTT-Ereignisse lokal vor dem Publish und behält bei Wiederholung event_id und Zeitstempel. QoS 1 kann Duplikate verursachen. Alte Text-Queue-Dateien werden mit Kennzeichen `db.legacy_queue` übernommen; deren ursprünglicher Ereigniszeitpunkt ist nicht rekonstruierbar.
 
 Die lokalen Verbindungsdaten `MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD` benötigen Zugriff auf `home/device/server-tools/#`. `MQTT_NEW_ENABLED` bleibt der optionale Publish-Schalter (Standard true).
 
@@ -164,9 +164,9 @@ Topic-Beispiele (jeweils relativ zu `home/device/server-tools/`):
 | `heartbeat/heartbeat/+` | Heartbeats aller Geräte |
 | `+/+/201-DevContainer` | Alle Meldungen des angegebenen FQDN |
 
-Jedes Ereignis wird nur auf seinem neuen Topic veröffentlicht. Kein paralleles Publishing auf der vorherigen Topic-Struktur. `schema_version: 2` und `db_schema_version: 1` bleiben unverändert. Empfänger mit alter kategoriespezifischer Subscription müssen angepasst werden. Bei einem gemeinsamen Eingang erfolgt die Benachrichtigungsfilterung per Service oder Kategorie (ODER), damit überlappende Regeln nicht doppelt weiterleiten.
+Jedes Ereignis wird nur auf seinem neuen Topic veröffentlicht. Kein paralleles Publishing auf der vorherigen Topic-Struktur. Das äußere `schema_version: 2` bleibt unverändert; der DB-Vertrag wechselt auf `db_version: 2`. Empfänger müssen während des gestaffelten Rollouts beide Versionen unterscheiden. Empfänger mit alter kategoriespezifischer Subscription müssen angepasst werden. Bei einem gemeinsamen Eingang erfolgt die Benachrichtigungsfilterung per Service oder Kategorie (ODER), damit überlappende Regeln nicht doppelt weiterleiten.
 
-Heartbeat-Standardintervall: 300 Sekunden; empfohlener Offline-Timeout: 660 Sekunden. Der Dispatcher veröffentlicht Git-Commit und Branch unter `/var/lib/server-tools/public/revision` und `/var/lib/server-tools/public/branch`; .git bleibt root-only. MQTT enthält `system.git_branch` und `db.system_git_branch` (String oder null).
+Heartbeat-Standardintervall: 300 Sekunden; empfohlener Offline-Timeout: 660 Sekunden. Der Dispatcher veröffentlicht die tatsächlich ausgecheckte Git-Revision und den Branch früh im Ablauf unter `/var/lib/server-tools/public/revision` und `/var/lib/server-tools/public/branch`; .git bleibt root-only. MQTT enthält `system.git_branch` und `db.git_branch` (String oder null).
 
 Keine Zugangsdaten ins Repository übernehmen. Node-RED und Datenbankschema server_tools sind getrennte Rollout-Schritte.
 

@@ -14,6 +14,30 @@ framework_step() {
     return "$rc"
 }
 framework_step permissions PERMISSION_FAILED "Permission enforcement failed" "$repo/bootstrap/apply-permissions.sh"
+# Publish actual checkout metadata before dependency/configuration work, so
+# non-root senders do not depend on sync.conf or on later dispatch success.
+publish_checkout_metadata() (
+    local public=/var/lib/server-tools/public p mode branch revision tmp
+    for p in /var/lib/server-tools "$public"; do
+        [[ ! -L "$p" ]] || exit 1
+        if [[ -e "$p" ]]; then
+            [[ -d "$p" && $(stat -c %u -- "$p") == 0 ]] || exit 1
+            mode=$(stat -c %a -- "$p") || exit 1
+            (( (8#$mode & 0022) == 0 )) || exit 1
+        fi
+    done
+    install -d -o root -g root -m 755 "$public" || exit 1
+    branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD) || exit 1
+    case "$branch" in main|testing|development) ;; *) exit 1;; esac
+    revision=$(git -C "$repo" rev-parse HEAD) || exit 1
+    [[ "$revision" =~ ^[0-9a-f]{40,64}$ ]] || exit 1
+    tmp=$(mktemp "$public/.metadata.XXXXXX") || exit 1
+    trap 'rm -f -- "$tmp"' EXIT
+    printf '%s\n' "$branch" > "$tmp" && chmod 644 "$tmp" && mv -fT -- "$tmp" "$public/branch" || exit 1
+    tmp=$(mktemp "$public/.metadata.XXXXXX") || exit 1
+    printf '%s\n' "$revision" > "$tmp" && chmod 644 "$tmp" && mv -fT -- "$tmp" "$public/revision" || exit 1
+)
+framework_step checkout-metadata CHECKOUT_METADATA_FAILED "Checkout metadata publication failed" publish_checkout_metadata
 missing=()
 # Keep automatic framework dependency repair, but throttle failing APT attempts.
 while IFS= read -r p; do
@@ -72,16 +96,4 @@ fi
 framework_step scheduler-config CONFIG_SYNC_FAILED "Scheduler configuration synchronization failed" /usr/bin/python3 -I -B "$repo/scheduler/configuration.py" sync
 
 framework_step permissions PERMISSION_FAILED "Permission enforcement failed" "$repo/bootstrap/apply-permissions.sh"
-# Publish checkout metadata, not access to root-only Git metadata.
-install -d -o root -g root -m 755 /var/lib/server-tools/public
-branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)
-branch_tmp=$(mktemp /var/lib/server-tools/public/.branch.XXXXXX)
-printf '%s\n' "$branch" > "$branch_tmp"
-chmod 644 "$branch_tmp"
-mv -fT -- "$branch_tmp" /var/lib/server-tools/public/branch
-revision=$(git -C "$repo" rev-parse HEAD)
-revision_tmp=$(mktemp /var/lib/server-tools/public/.revision.XXXXXX)
-printf '%s\n' "$revision" > "$revision_tmp"
-chmod 644 "$revision_tmp"
-mv -fT -- "$revision_tmp" /var/lib/server-tools/public/revision
 framework_step scheduler SCHEDULER_FAILED "Scheduler failed" "$repo/scheduler/run-scheduler.sh"

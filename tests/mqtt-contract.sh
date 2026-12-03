@@ -5,6 +5,22 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo/lib/mqtt.sh"
 MQTT_STATIC_SYSTEM='{"hostname":"test","fqdn":"test.local","user":"server-tools","ip":null,"mac":null,"os":"Debian","kernel":"6.1","arch":"x86_64"}'
 MQTT_STATIC_HOSTNAME=test
+# Test the real reader used by non-root installed senders.
+branch_file=$(mktemp)
+trap 'rm -f -- "$branch_file" "$branch_file.link"' EXIT
+for channel in main testing development; do
+    printf '%s\n' "$channel" > "$branch_file"
+    [[ $(_mqtt_read_branch_file "$branch_file") == "$channel" ]]
+done
+printf '\n' > "$branch_file"
+if _mqtt_read_branch_file "$branch_file" >/dev/null; then exit 1; fi
+printf 'invalid\n' > "$branch_file"
+if _mqtt_read_branch_file "$branch_file" >/dev/null; then exit 1; fi
+ln -s "$branch_file" "$branch_file.link"
+if _mqtt_read_branch_file "$branch_file.link" >/dev/null; then exit 1; fi
+rm -f -- "$branch_file"
+if _mqtt_read_branch_file "$branch_file" >/dev/null; then exit 1; fi
+# Use a predictable branch for contract checks independent of CI checkout.
 _mqtt_git_branch() { printf '%s\n' testing; }
 # Avoid reading production credentials or performing any network operation.
 _mqtt_loaded=1
@@ -13,14 +29,15 @@ check() {
     local service=$1 category=$2 rc=$3 details=$4 assertion=$5 payload
     payload=$(mqtt_build_event "$category" "$service" 'Test' "$rc" "$details")
     jq -e --arg service "$service" --arg category "$category" --argjson rc "$rc" \
-      '.schema_version == 2 and .db.db_schema_version == 1 and
-       .db.schema_version == 2 and .db.event_id == .event_id and
-       .db.system_hostname == "test" and .db.system_ip == null and
-       .system.git_branch == "testing" and .db.system_git_branch == .system.git_branch and
-       .db.system_timestamp_utc == .system.timestamp_utc and
-       .db.service_name == $service and .service.name == $service and
-       .db.details_category == $category and .db.details_exit_code == $rc and
-       .db.details_message == "Test"' <<< "$payload" >/dev/null
+      '.schema_version == 2 and .db.db_version == 2 and
+       .db.event_id == .event_id and .db.hostname == "test" and .db.ip == null and
+       .system.git_branch == "testing" and .db.git_branch == .system.git_branch and
+       .db.time == .system.timestamp_utc and .db.timezone_offset == .system.timezone_offset and
+       .db.username == .system.user and .service.name == $service and
+       .db.category == $category and .db.exit_code == $rc and .db.message == "Test" and
+       (.db | has("schema_version") or has("db_schema_version") or has("service_name") or
+              has("timestamp_local") or has("timestamp_utc") or
+              any(keys[]; startswith("system_") or startswith("details_")) | not)' <<< "$payload" >/dev/null
     jq -e "$assertion" <<< "$payload" >/dev/null
     local expected_topic="home/device/server-tools/$service/$category/test.local"
     [[ $(mqtt_topic "$service" "$category" test.local) == "$expected_topic" ]]
@@ -32,24 +49,24 @@ check() {
     printf 'OK %s (%s)\n' "$service" "$category"
 }
 check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
- '.db.details_uptime_seconds == 123 and .db.details_interval_seconds == 300 and .details.future.x == 1 and (.db | has("details_future") | not)'
-check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.details_category == "debug" and .details.diagnostic == "test" and (.db | has("details_diagnostic") | not)'
-check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '.db.details_intervals[0].energy_wh == 25 and .db.details_energy_wh == 25 and .db.details_complete_day == false and (.db | has("details_latitude") | not)'
-check server-tools-launcher error 1 '{"error_code":"CONFIG_INVALID_VALUE","config_parameter":"branch"}' '.db.details_error_code == "CONFIG_INVALID_VALUE" and .db.details_config_parameter == "branch"'
-check server-tools-launcher success 0 '{"error_code":"FRAMEWORK_RECOVERED","stage":"sync","recovered_error_code":"SYNC_FAILED"}' '.db.details_stage == "sync" and .db.details_recovered_error_code == "SYNC_FAILED"'
-check debian-update success 0 '{"updated":true}' '.db.details_updated == true'
-check debian-update error 100 '{"step":"apt update","error":"test"}' '.db.details_step == "apt update" and .db.details_error == "test"'
+ '.db.uptime_s == 123 and .db.interval_s == 300 and .db.git_commit == "abc" and (.db | length) == 19 and .details.future.x == 1 and (.db | has("future") | not)'
+check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'
+check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '.db.intervals[0].energy_wh == 25 and .db.energy_wh == 25 and .db.complete_day == false and (.db | has("latitude") | not)'
+check server-tools-launcher error 1 '{"error_code":"CONFIG_INVALID_VALUE","config_parameter":"branch"}' '.db.error_code == "CONFIG_INVALID_VALUE" and .db.config_parameter == "branch"'
+check server-tools-launcher success 0 '{"error_code":"FRAMEWORK_RECOVERED","stage":"sync","recovered_error_code":"SYNC_FAILED"}' '.db.stage == "sync" and .db.recovered_error_code == "SYNC_FAILED"'
+check debian-update success 0 '{"updated":true}' '.db.updated == true'
+check debian-update error 100 '{"step":"apt update","error":"test"}' '.db.step == "apt update" and .db.error == "test"'
 check mount-check warning 0 '{"repaired":["/mnt/a"],"failed":[],"legacy_status":0,"checked":2,"reason":"mountpoints_repaired"}' \
- '.db.details_repaired == ["/mnt/a"] and .db.details_failed == [] and .db.details_checked == 2'
+ '.db.repaired == ["/mnt/a"] and .db.failed == [] and .db.checked == 2'
 check project-zomboid success 0 '{"available_version":"12345678901234567890","installed_version":"1","mod_check":"unknown","mod_result":null}' \
- '.db.details_available_version == "12345678901234567890" and .db.details_mod_result == null'
-check project-zomboid error 1 '{"update_type":"server","error":"query failed"}' '.db.details_error == "query failed"'
-check pi-usb-disk-check info 0 '{"event_type":"surface_progress","disk_serial":"ABC","offset_bytes":1234567890123,"progress_percent":12.5}' \
- '.db.details_disk_serial == "ABC" and .db.details_offset_bytes == 1234567890123 and .db.details_progress_percent == 12.5'
+ '.db.available_version == "12345678901234567890" and .db.mod_result == null'
+check project-zomboid error 1 '{"update_type":"server","error":"query failed"}' '.db.error == "query failed"'
+check pi-usb-disk-check info 0 '{"event_type":"surface_progress","disk_serial":"ABC","offset_bytes":1234567890123,"progress_percent":12.5,"elapsed_seconds":12,"estimated_total_seconds":60,"eta_seconds":48,"rate_bytes_per_second":123,"progress_interval_seconds":5,"disconnect_grace_seconds":10}' \
+ '.db.disk_serial == "ABC" and .db.offset_bytes == 1234567890123 and .db.progress_pct == 12.5 and .db.elapsed_s == 12 and .db.estimated_total_s == 60 and .db.eta_s == 48 and .db.rate_bytes_s == 123 and .db.progress_interval_s == 5 and .db.disconnect_grace_s == 10'
 check pi-usb-disk-check error 1 '{"event_type":"disk_report","destructive_test":false,"result_grade":"FAIL"}' \
- '.db.details_destructive_test == false and .db.details_result_grade == "FAIL"'
-check pihole-dns2mqtt info 0 '{"target":"unbound","domain":"example.test","query_type":"AAAA","client_mac":null}' \
- '.db.details_target == "unbound" and .db.details_domain == "example.test" and .db.details_client_mac == null'
+ '.db.destructive_test == false and .db.result_grade == "FAIL"'
+check pihole-dns2mqtt info 0 '{"target":"unbound","domain":"example.test","query_type":"AAAA","client_mac":null,"timestamp":"2026-01-01T00:00:00+00:00"}' \
+ '.db.target == "unbound" and .db.domain == "example.test" and .db.client_mac == null and .db.query_timestamp == .details.timestamp'
 if mqtt_build_event info invalid_service Test 0 '{}' >/dev/null 2>&1; then exit 1; fi
 if mqtt_build_event info heartbeat Test 0 '[]' >/dev/null 2>&1; then exit 1; fi
 payload=$(mqtt_build_event info heartbeat Test 0 '{}')
@@ -59,6 +76,14 @@ _mqtt_pub() {
     [[ "$5" == 1 && "$6" == home/device/server-tools/heartbeat/info/test.local && "$7" == "$payload" ]]
 }
 mqtt_publish_prepared "$payload"
+# A queued version-1 event is reprojected without changing the envelope.
+legacy=$(jq -c '.db = {db_schema_version:1,system_hostname:.system.hostname}' <<< "$payload")
+_mqtt_pub() {
+    [[ "$6" == home/device/server-tools/heartbeat/info/test.local ]]
+    jq -e --argjson old "$legacy" --argjson expected "$payload" \
+      '(. | del(.db)) == ($old | del(.db)) and .db == $expected.db' <<< "$7" >/dev/null
+}
+mqtt_publish_prepared "$legacy"
 _mqtt_pub() { return 1; }
 if mqtt_publish_prepared "$payload"; then exit 1; fi
 mqtt_publish_event info heartbeat Test
@@ -71,7 +96,11 @@ if mqtt_topic heartbeat invalid test.local >/dev/null; then exit 1; fi
 _mqtt_pub() { echo 'Unexpected publish' >&2; return 0; }
 if mqtt_publish_prepared "$(jq -c '.service.name = "bad/service"' <<< "$payload")"; then exit 1; fi
 if mqtt_publish_prepared "$(jq -c '.system.fqdn = null' <<< "$payload")"; then exit 1; fi
+if mqtt_publish_prepared "$(jq -c '.db.db_version = 999' <<< "$payload")"; then exit 1; fi
 _mqtt_git_branch() { return 1; }
 payload=$(mqtt_build_event info heartbeat Test 0 '{}')
-jq -e '.system.git_branch == null and .db.system_git_branch == null and (.system | has("git_branch")) and (.db | has("system_git_branch"))' <<< "$payload" >/dev/null
-echo 'All MQTT contract tests passed (no network or disk operations).'
+jq -e '.system.git_branch == null and .db.git_branch == null and (.system | has("git_branch")) and (.db | has("git_branch"))' <<< "$payload" >/dev/null
+_mqtt_git_branch() { printf '%s\n' main; }
+payload=$(mqtt_build_event heartbeat heartbeat Test 0 '{}')
+jq -e '.system.git_branch == "main" and .db.git_branch == "main"' <<< "$payload" >/dev/null
+echo 'All MQTT contract tests passed (no network or production disk operations).'
