@@ -41,6 +41,23 @@ class BranchTest(unittest.TestCase):
             with self.assertRaises(config.ConfigError):
                 config.launcher_branch(TARGET)
 
+    def test_combined_configuration(self):
+        target = Path("/synthetic/sync.conf")
+        for raw, expected in ((None, "testing"),
+                              ("# branch=main\n", "testing"),
+                              ("interval_seconds=60\nbranch=development\n", "development"),
+                              ("branch=main\n", "main"),
+                              ("# DEPRECATED: branch=development\n", "development")):
+            with self.subTest(raw=raw), patch.object(config, "read_secure",
+                    side_effect=lambda path, **kw: (raw if path == target else "branch=testing\n", None)):
+                self.assertEqual(config.launcher_sync_branch(target, TARGET), expected)
+
+    def test_combined_invalid(self):
+        for raw in ("branch=invalid", "branch=", "branch=main\nbranch=testing"):
+            with self.subTest(raw=raw), patch.object(config, "read_secure",
+                    return_value=(raw, None)), self.assertRaises(config.ConfigError):
+                config.launcher_sync_branch(Path("/synthetic/sync.conf"), TARGET)
+
     def test_existing_sync_contract(self):
         self.assertEqual(config.launcher_values(config.LAUNCHER_DEFAULTS, "",
                          "<defaults>", "<local>"), (3600, 300, 120))
