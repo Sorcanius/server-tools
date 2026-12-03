@@ -46,6 +46,7 @@ root_exec=(
     "$repo/bootstrap/manage-server-tools.sh"
     "$repo/bootstrap/server-tools-launcher.sh"
     "$repo/bootstrap/setup-mqtt-env.sh"
+    "$repo/bootstrap/setup-logrotate.sh"
     "$repo/bootstrap/sync-env.py"
     "$repo/scheduler/run-job.sh"
     "$repo/scheduler/run-scheduler.sh"
@@ -64,6 +65,8 @@ root_read=(
     "$repo/config/base-packages.conf"
     "$repo/config/jobs.conf"
     "$repo/config/sync.conf"
+    "$repo/config/logrotate.conf"
+    "$repo/lib/framework-events.sh"
     "$repo/projects/project-zomboid/systemd/zomboid.service"
     "$repo/projects/project-zomboid/systemd/zomboid.socket"
 )
@@ -72,6 +75,7 @@ for path in "${root_read[@]}"; do set_root_file 600 "$path"; done
 # Shared framework libraries/helpers: root owns them; server-tools may read/execute.
 set_group_file 640 "$account" "$repo/lib/mqtt.sh"
 set_group_file 640 "$account" "$repo/lib/config.py"
+set_group_file 640 "$account" "$repo/config/mqtt.env.example"
 set_group_file 640 "$account" "$repo/jobs/pv-forecast/forecast.py"
 set_group_file 640 "$account" "$repo/jobs/pv-forecast/config.conf"
 set_group_file 640 "$account" "$repo/lib/system-monitor-config.py"
@@ -141,6 +145,7 @@ for path in "${root_exec[@]}"; do verify_file_mode root root 755 "$path"; done
 for path in "${root_read[@]}"; do verify_file_mode root root 600 "$path"; done
 verify_file_mode root "$account" 640 "$repo/lib/mqtt.sh"
 verify_file_mode root "$account" 640 "$repo/lib/config.py"
+verify_file_mode root "$account" 640 "$repo/config/mqtt.env.example"
 verify_file_mode root "$account" 640 "$repo/jobs/pv-forecast/forecast.py"
 verify_file_mode root "$account" 640 "$repo/jobs/pv-forecast/config.conf"
 verify_file_mode root "$account" 640 "$repo/lib/system-monitor-config.py"

@@ -231,7 +231,7 @@ def sync_lock(target):
         yield
 
 
-def sync(defaults, target, gid, mode=0o640):
+def sync(defaults, target, gid, mode=0o640, *, central_text=None):
     """Root-only reconciliation; caller provisions trusted parent directories.
 
     Existing files with excessive permissions are rejected, not silently fixed.
@@ -245,7 +245,7 @@ def sync(defaults, target, gid, mode=0o640):
         if defaults == target:
             raise OSError('Defaults and target must differ')
         with sync_lock(target):
-            central, _ = read_secure(defaults)
+            central = central_text if central_text is not None else read_secure(defaults)[0]
             old, before = read_secure(target, optional=True, gid=gid, mode=mode)
             new = reconcile(central, old, defaults, target)
             if new == old:
@@ -334,9 +334,29 @@ def launcher_branch(target):
     return branch
 
 
+def validate_credential_syntax(text, path):
+    # Reject ambiguous legacy shell syntax without evaluating it.
+    for number, key, raw in assignments(text, path):
+        value = raw.strip()
+        if value.startswith("'"):
+            if not re.fullmatch(r"'[^']*'(?:[ \t]*|[ \t]+#.*)", value):
+                raise ConfigError('CONFIG_INVALID_SYNTAX', path, number, key)
+        elif any(ch in value for ch in (chr(36), chr(96), chr(92))):
+            raise ConfigError('CONFIG_INVALID_SYNTAX', path, number, key,
+                              'Literal value; single quotes for shell metacharacters')
+        elif not value.startswith('"'):
+            plain = re.split(r'[ \t]+#', value, maxsplit=1)[0].strip()
+            if plain.startswith('#'):
+                continue
+            if re.search(r"""[\s'";&|<>()]""", plain):
+                raise ConfigError('CONFIG_INVALID_SYNTAX', path, number, key,
+                                  'Quote literal credential values')
+    parse(text, path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['read', 'sync', 'launcher-settings', 'launcher-branch'])
+    parser.add_argument('action', choices=['read', 'read-credentials', 'sync', 'launcher-settings', 'launcher-branch'])
     parser.add_argument('--defaults', type=Path)
     parser.add_argument('--local', required=True, type=Path)
     parser.add_argument('--gid', type=int)
@@ -360,6 +380,8 @@ def main():
             central, _ = read_secure(args.defaults)
             local, _ = read_secure(args.local, optional=True, gid=args.gid,
                                    mode=int(args.mode, 8) if args.gid is not None else None)
+            if args.action == 'read-credentials':
+                validate_credential_syntax(local or '', args.local)
             print(json.dumps(effective(central, local or '', args.defaults, args.local),
                              ensure_ascii=True))
     except ConfigError as exc:

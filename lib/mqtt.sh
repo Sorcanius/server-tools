@@ -8,32 +8,38 @@ fi
 # Resolve the checkout from this library, not the caller's working directory.
 _mqtt_repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || _mqtt_repo=
 _mqtt_git_branch() {
-    [[ -n "$_mqtt_repo" && -d "$_mqtt_repo/.git" ]] || return 1
-    git -c safe.directory="$_mqtt_repo" -C "$_mqtt_repo" symbolic-ref --quiet --short HEAD 2>/dev/null
+    local branch
+    [[ -n "$_mqtt_repo" ]] || return 1
+    if branch=$(git -c safe.directory="$_mqtt_repo" -C "$_mqtt_repo" symbolic-ref --quiet --short HEAD 2>/dev/null); then
+        printf '%s\n' "$branch"
+        return 0
+    fi
+    # The installed checkout's Git metadata is intentionally root-only.
+    [[ "$_mqtt_repo" == /opt/server-tools && $EUID != 0 ]] || return 1
+    [[ -r /var/lib/server-tools/public/branch ]] || return 1
+    IFS= read -r branch < /var/lib/server-tools/public/branch || return 1
+    case "$branch" in main|testing|development) printf '%s\n' "$branch";; *) return 1;; esac
 }
 
 _mqtt_loaded=0
 mqtt_load_config() {
     (( _mqtt_loaded == 1 )) && return 0
-    if [[ -r "$SERVER_TOOLS_MQTT_CONFIG" ]]; then
-        if (( EUID == 0 )); then
-            local p="$SERVER_TOOLS_MQTT_CONFIG" m
-            while [[ "$p" != / ]]; do
-                [[ ! -L "$p" && $(stat -c %u -- "$p") == 0 ]] || return 1
-                m=$(stat -c %a -- "$p") || return 1
-                (( (8#$m & 0022) == 0 )) || return 1
-                p=$(dirname -- "$p")
-            done
-            [[ -f "$SERVER_TOOLS_MQTT_CONFIG" ]] || return 1
-        fi
-        # shellcheck disable=SC1090
-        source "$SERVER_TOOLS_MQTT_CONFIG"
-    fi
-    : "${MQTT_HOST:=}"
-    : "${MQTT_PORT:=1883}"
-    : "${MQTT_USER:=}"
-    : "${MQTT_PASSWORD:=}"
-    : "${MQTT_NEW_ENABLED:=true}"
+    local values key value
+    local config_gid
+    config_gid=$(getent group server-tools | cut -d: -f3) || return 1
+    [[ "$config_gid" =~ ^[0-9]+$ ]] || return 1
+    values=$(/usr/bin/python3 -I -B "$_mqtt_repo/lib/config.py" read-credentials \
+        --defaults "$_mqtt_repo/config/mqtt.env.example" \
+        --local "$SERVER_TOOLS_MQTT_CONFIG" --gid "$config_gid" --mode 640) || return 1
+    for key in MQTT_HOST MQTT_PORT MQTT_USER MQTT_PASSWORD MQTT_NEW_ENABLED; do
+        value=$(jq -er --arg key "$key" '.[$key] | strings' <<< "$values") || return 1
+        printf -v "$key" '%s' "$value"
+    done
+    [[ "$MQTT_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( MQTT_PORT <= 65535 )) || {
+        echo 'server-tools mqtt: CONFIG_INVALID_VALUE MQTT_PORT' >&2; return 1;
+    }
+    case "${MQTT_NEW_ENABLED,,}" in 1|0|true|false|yes|no|on|off|enabled|disabled) ;; *)
+        echo 'server-tools mqtt: CONFIG_INVALID_VALUE MQTT_NEW_ENABLED' >&2; return 1;; esac
     _mqtt_loaded=1
 }
 
@@ -110,7 +116,7 @@ mqtt_build_event() {
         def db_keys($s):
             if $s == "heartbeat" then ["uptime_seconds","server_tools_commit","interval_seconds"]
             elif $s == "pv-forecast" then ["forecast_id","generated_at_utc","forecast_date","provider","model_version","intervals","energy_wh","peak_w","peak_start_utc","complete_day","error_code","config_parameter","config_file","config_line","expected","action"]
-            elif $s == "server-tools-launcher" then ["error_code","config_parameter","config_file","config_line","expected","action"]
+            elif $s == "server-tools-launcher" then ["error_code","config_parameter","config_file","config_line","expected","action","stage","recovered_error_code"]
             elif $s == "debian-update" then ["updated","step","error"]
             elif $s == "mount-check" then ["repaired","failed","legacy_status","checked","reason"]
             elif $s == "project-zomboid" then ["available_version","installed_version","mod_check","mod_result","reasons","update_type","error"]

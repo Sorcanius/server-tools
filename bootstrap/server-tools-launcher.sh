@@ -77,15 +77,33 @@ case "${1:-}" in
  *) die "Unknown launcher argument" ;;
 esac
 exec 8<>"$runtime/locks/repository.lock"
+# Never source a reporter from a partially updated or unsafe checkout.
+report_framework(){
+ [[ -f "$target/lib/framework-events.sh" && ! -e "$state/checkout-incomplete" ]] || return 0
+ if flock -n -s 8; then
+  (
+   safe_tree "$target"
+   [[ "$(git -C "$target" remote get-url origin 2>/dev/null || true)" == "$repo" ]] || exit 1
+   source "$target/lib/framework-events.sh"
+   "$@"
+  ) || true
+  flock -u 8
+ fi
+ return 0
+}
 # Only publish via a verified existing checkout, under its shared lock.
 publish_config_diagnostic(){
- if [[ -n ${diagnostic:-} && -s "$diagnostic" && -f "$target/lib/mqtt.sh" ]]; then
+ if [[ -n ${diagnostic:-} && -s "$diagnostic" && -f "$target/lib/mqtt.sh" && ! -e "$state/checkout-incomplete" ]]; then
   if flock -n -s 8; then
    safe_tree "$target"
    if [[ "$(git -C "$target" remote get-url origin 2>/dev/null || true)" == "$repo" ]]; then
     while IFS= read -r line; do
      if jq -e 'type=="object" and (.error_code|type=="string") and (.message|type=="string")' >/dev/null 2>&1 <<< "$line"; then
-      timeout 10 /usr/bin/bash -c 'source "$1"; mqtt_publish_event error server-tools-launcher "$(jq -r .message <<< "$2")" 1 "$2"' _ "$target/lib/mqtt.sh" "$line" 8>&- 9>&- || true
+      if [[ -f "$target/lib/framework-events.sh" ]]; then
+       ( source "$target/lib/framework-events.sh"; framework_failure config "$(jq -r .error_code <<< "$line")" "$(jq -r .message <<< "$line")" 1 "$line" ) || true
+      else
+       timeout 10 /usr/bin/bash -c 'source "$1"; mqtt_publish_event error server-tools-launcher "$(jq -r .message <<< "$2")" 1 "$2"' _ "$target/lib/mqtt.sh" "$line" 8>&- 9>&- || true
+      fi
      fi
     done < "$diagnostic"
    fi
@@ -158,29 +176,35 @@ attempt_branch=$(cat "$state/last-attempt-branch" 2>/dev/null || true)
 [[ $last =~ ^[0-9]{1,12}$ ]] || last=0
 [[ $attempt =~ ^[0-9]{1,12}$ ]] || attempt=0
 publish_config_diagnostic
+if (( config_ok )) && [[ ${1:-} != --repair-sync ]]; then report_framework framework_recovery config; fi
 if (( ! config_ok )) && [[ ${1:-} == --sync-now ]]; then
  die "Configuration invalid; correct sync.conf or use --repair-sync"
 fi
 [[ -e "$target" ]] || last=0
 current_branch=$(git -C "$target" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 # A deliberate channel change triggers an immediate sync regardless of interval.
-[[ "$current_branch" == "$branch" ]] || last=0
+[[ "$current_branch" == "$branch" && ! -e "$state/checkout-incomplete" ]] || last=0
 sync_repo(){
- local stage
+ local stage rc
+ sync_error=SYNC_FAILED
  if [[ -d "$target/.git" && ! -L "$target/.git" ]] &&
     [[ $(stat -c %u:%g "$target") == 0:0 ]] &&
     [[ $(git -C "$target" remote get-url origin 2>/dev/null) == "$repo" ]]; then
-  timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never -C "$target" fetch --no-tags --prune "$repo" "+refs/heads/$branch:refs/remotes/origin/$branch" &&
+  timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never -C "$target" fetch --no-tags --prune "$repo" "+refs/heads/$branch:refs/remotes/origin/$branch" || { rc=$?; [[ $rc != 124 ]] || sync_error=SYNC_TIMEOUT; return "$rc"; }
+  touch "$state/checkout-incomplete" || return 1
+  # No dispatch until the complete checkout and its tracked content are verified.
   git -C "$target" checkout -f -B "$branch" "refs/remotes/origin/$branch" &&
   git -C "$target" reset --hard "refs/remotes/origin/$branch" &&
-  git -C "$target" clean -ffdx || return 1
+  git -C "$target" clean -ffdx &&
+  git -C "$target" diff --quiet HEAD -- &&
+  [[ "$(git -C "$target" rev-parse HEAD)" == "$(git -C "$target" rev-parse "refs/remotes/origin/$branch")" ]] || return 1
  else
   if [[ -e "$target" ]]; then
    [[ -d "$target" && -z $(ls -A "$target") ]] || { echo "Unsafe or damaged checkout; manual inspection required" >&2; return 1; }
    rmdir "$target" || return 1
   fi
   stage=$(mktemp -d /opt/.server-tools.XXXXXX) || return 1
-  if ! timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never clone --no-tags --branch "$branch" --single-branch "$repo" "$stage"; then rm -rf -- "$stage"; return 1; fi
+  if timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never clone --no-tags --branch "$branch" --single-branch "$repo" "$stage"; then :; else rc=$?; [[ $rc != 124 ]] || sync_error=SYNC_TIMEOUT; rm -rf -- "$stage"; return "$rc"; fi
   chmod 755 "$stage"
   mv -T -- "$stage" "$target" || return 1
  fi
@@ -190,22 +214,46 @@ if (( config_ok )) && { [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]] ||
   printf '%s\n' "$now" > "$state/last-attempt"
   printf '%s\n' "$branch" > "$state/last-attempt-branch"
   if sync_repo; then
+   safe_tree "$target"
+   rm -f -- "$state/checkout-incomplete"
    date +%s > "$state/last-success"
    echo "server-tools: sync successful (branch=$branch)"
+   flock -u 8
+   report_framework framework_recovery sync
   else
-   die "Sync failed; retry later"
+   rc=$?
+   flock -u 8
+   report_framework framework_failure sync "$sync_error" "Git synchronization failed" "$rc"
+   die "$sync_error: Sync failed; retry later"
   fi
-  flock -u 8
  elif [[ ${1:-} == --sync-now || ${1:-} == --repair-sync ]]; then
   die "Repository busy"
  fi
 fi
-[[ -d "$target" ]] || die "Checkout unavailable"
+[[ ! -e "$state/checkout-incomplete" ]] || die "CHECKOUT_INVALID: incomplete synchronization; dispatch withheld"
+[[ -d "$target" ]] || die "CHECKOUT_INVALID: Checkout unavailable"
 safe_tree "$target"
-[[ "$(git -C "$target" remote get-url origin)" == "$repo" ]] || die "Unexpected remote"
-[[ -f "$target/bootstrap/dispatch.sh" && -f "$target/bootstrap/apply-permissions.sh" ]] || die "Dispatcher unavailable"
+[[ "$(git -C "$target" remote get-url origin)" == "$repo" ]] || die "CHECKOUT_INVALID: Unexpected remote"
+[[ -f "$target/bootstrap/dispatch.sh" && -f "$target/bootstrap/apply-permissions.sh" ]] || die "CHECKOUT_INVALID: Dispatcher unavailable"
 chown root:root "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
 chmod 755 "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
 flock -n -s 8 || exit 0
-[[ $(git -C "$target" symbolic-ref --quiet --short HEAD) == "$branch" ]] || die "Selected branch not checked out; dispatch withheld"
-/usr/bin/bash "$target/bootstrap/dispatch.sh" 9>&- || die "Dispatcher failed"
+if [[ $(git -C "$target" symbolic-ref --quiet --short HEAD) != "$branch" ]]; then
+ flock -u 8
+ report_framework framework_failure branch BRANCH_MISMATCH "Selected branch not checked out" 1
+ die "BRANCH_MISMATCH: dispatch withheld"
+fi
+flock -u 8
+report_framework framework_recovery branch
+# Retry outstanding sync recovery notifications even between regular fetches.
+if (( last >= attempt )) && [[ "$current_branch" == "$branch" ]]; then report_framework framework_recovery sync; fi
+flock -n -s 8 || exit 0
+if /usr/bin/bash "$target/bootstrap/dispatch.sh" 9>&-; then
+ flock -u 8
+ report_framework framework_recovery dispatch
+else
+ rc=$?
+ flock -u 8
+ report_framework framework_failure dispatch DISPATCH_FAILED "Dispatcher failed" "$rc"
+ die "DISPATCH_FAILED: Dispatcher failed"
+fi

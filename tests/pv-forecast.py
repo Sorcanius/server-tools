@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 """Synthetic offline tests; no actual site coordinates, network or MQTT."""
+import sys
+sys.dont_write_bytecode = True
 import importlib.util
 from datetime import datetime, timezone
 from pathlib import Path

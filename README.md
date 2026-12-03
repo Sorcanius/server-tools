@@ -8,11 +8,12 @@ Bei einem öffentlichen Repository als root ausführen:
 
 ```bash
 apt-get update && apt-get install -y curl ca-certificates
-curl -fsSL https://raw.githubusercontent.com/Sorcanius/server-tools/main/bootstrap/manage-server-tools.sh -o /tmp/manage-server-tools.sh
-bash /tmp/manage-server-tools.sh install
+umask 077
+curl --proto '=https' -fsS https://raw.githubusercontent.com/Sorcanius/server-tools/main/bootstrap/manage-server-tools.sh -o /root/manage-server-tools.sh
+bash /root/manage-server-tools.sh install
 ```
 
-Bei einem privaten Repository [manage-server-tools.sh](https://github.com/Sorcanius/server-tools/blob/main/bootstrap/manage-server-tools.sh) im angemeldeten Browser als Raw-Datei herunterladen, auf das Zielgerät nach /tmp/manage-server-tools.sh übertragen und als root mit dem letzten Befehl starten.
+Bei einem privaten Repository [manage-server-tools.sh](https://github.com/Sorcanius/server-tools/blob/main/bootstrap/manage-server-tools.sh) im angemeldeten Browser als Raw-Datei herunterladen, auf das Zielgerät nach /root/manage-server-tools.sh übertragen und als root mit dem letzten Befehl starten.
 
 Der Installer prüft anonymen HTTPS-Zugriff. Ist er möglich, stehen HTTPS (Standard, ohne Credentials) und SSH zur Auswahl. Andernfalls kann SSH eingerichtet werden; ein fehlgeschlagener HTTPS-Test beweist nicht, dass das Repository privat ist.
 
@@ -48,7 +49,7 @@ tail -n 50 /var/log/server-tools/launcher.log
 
 ## Architektur
 
-GitHub main ist die alleinige Source of Truth für /opt/server-tools. Lokale Änderungen und unversionierte Dateien (auch ignorierte Dateien und verschachtelte unversionierte Git-Repositories) werden beim Sync verworfen. Niemals lokale Daten im Checkout speichern.
+Der in /etc/server-tools/config/sync.conf ausgewählte GitHub-Branch (Standard main; außerdem testing und development) ist die alleinige Source of Truth für /opt/server-tools. Lokale Änderungen und unversionierte Dateien (auch ignorierte Dateien und verschachtelte unversionierte Git-Repositories) werden beim Sync verworfen. Niemals lokale Daten im Checkout speichern.
 
 Root besitzt den Checkout. Zugriff auf ausführbaren Code wird lokal nach Least-Privilege vergeben: privilegierte Dateien ausschließlich an root, nicht privilegierte Framework-Dateien gezielt an die Gruppe server-tools und anwendungsspezifische Dateien nur an das jeweilige Servicekonto. Git liefert den Code; bootstrap/apply-permissions.sh erzwingt nach jedem Sync die effektiven lokalen Besitzer und Modi. Der Systembenutzer server-tools erhält bevorzugt UID/GID 621, sonst das nächste freie Paar bis 999, ohne Login.
 
@@ -69,7 +70,11 @@ Lokale Pfade:
 - /var/log/server-tools/ — Logs
 - /run/server-tools/ — flüchtige Sperren
 
-Cron ruft /usr/local/sbin/server-tools-launcher minütlich als root auf. Dieser unabhängige Launcher synchronisiert main standardmäßig alle 3600 Sekunden und startet bootstrap/dispatch.sh. Lokale Sync-Einstellungen haben Vorrang. Der Launcher aktualisiert sich nicht selbst. Unsichere oder unbekannte Checkouts werden nicht automatisch gelöscht.
+Cron ruft /usr/local/sbin/server-tools-launcher minütlich als root auf. Dieser unabhängige Launcher synchronisiert den ausgewählten Branch standardmäßig alle 3600 Sekunden und startet bootstrap/dispatch.sh. Lokale Sync-Einstellungen haben Vorrang. Der Launcher aktualisiert sich nicht selbst. Unsichere oder unbekannte Checkouts werden nicht automatisch gelöscht.
+
+## Release-Kanäle und Framework-Prüfung
+
+`development` dient der Entwicklung, `testing` der Integration und `main` der Freigabe. Die Branch-Auswahl erfolgt lokal in `sync.conf`. `status` bzw. `health-check` zeigt Konfiguration, Checkout, Sync-Zeitstempel, Launcher-Abgleich und Cron-Status. Siehe [bootstrap/README.md](bootstrap/README.md) und [Framework-Checkliste](docs/framework-checklist.md).
 
 ## Stand
 
@@ -77,7 +82,7 @@ Scheduler-Basis, MQTT, Debian-Update, Mount-Check und die erste Project-Zomboid-
 
 Neue Job-Gruppen werden lokal immer als deaktiviert angelegt. Erst ein lokales Opt-in unter /etc/server-tools/scheduler/scheduler-groups.conf aktiviert Jobs auf einem Gerät.
 
-Noch nicht vollständig umgesetzt sind unter anderem allgemeiner Vorlagenabgleich, die geplante zentrale Logrotation, Health-Checks und die spätere automatisierte Bereinigung der Altinstallationen. Siehe MIGRATION.md.
+Die Framework-Basis umfasst gemeinsamen Konfigurationsabgleich, Logrotation, Health-Check und strukturierte Fehlerdiagnostik. Integrationsprüfung und Freigabe siehe docs/framework-checklist.md; die Bereinigung von Altinstallationen bleibt eine getrennte Migration.
 
 
 ## Strukturregeln
@@ -107,7 +112,7 @@ Dauerhafte Dienste werden weiterhin von systemd betrieben. server-tools versioni
 server-tools verwendet Least Privilege:
 
 - Jobs und Werkzeuge, die Paketverwaltung, Mounts, systemd oder Raw-Blockgeräte verändern, laufen als root.
-- Root-exklusive Framework-/Jobskripte werden nach jedem Sync lokal auf root:root mit Modus 700 gesetzt; zugehörige root-exklusive Konfigurationsdateien auf 600.
+- Privilegierte Framework-/Jobskripte werden nach jedem Sync gemäß Berechtigungsrichtlinie auf root:root mit Modus 755 gesetzt (Ausführung privilegierter Operationen erfordert root); zugehörige root-exklusive Konfigurationsdateien auf 600.
 - Der installierte Launcher und die lokale Scheduler-/Git-Konfiguration werden ebenfalls root-only gehalten.
 - Gemeinsame Bibliotheken und MQTT-Credentials können gezielt für den Systembenutzer server-tools freigegeben werden; MQTT-Credentials standardmäßig root:server-tools 640.
 - Nicht privilegierte Framework-Komponenten sollen grundsätzlich als server-tools laufen.
@@ -116,7 +121,7 @@ server-tools verwendet Least Privilege:
 
 ## Konfigurationsstandard
 
-Der verbindliche Soll-Standard für lokale Konfigurationen, Standardwerte, automatische Dateipflege, Backups, Validierung und Fehlermeldungen steht unter [docs/configuration-standard.md](docs/configuration-standard.md). Die Migration der bisherigen Mechanismen auf diesen Standard steht noch aus; die folgenden Abschnitte beschreiben den bisherigen Implementierungsstand.
+Der verbindliche Soll-Standard für lokale Konfigurationen, Standardwerte, automatische Dateipflege, Backups, Validierung und Fehlermeldungen steht unter [docs/configuration-standard.md](docs/configuration-standard.md). Die Migration der bisherigen Mechanismen auf diesen Standard ist teilweise umgesetzt; die folgenden Abschnitte beschreiben den bisherigen Implementierungsstand.
 
 ## Scheduler-Grundsätze
 
@@ -161,10 +166,14 @@ Topic-Beispiele (jeweils relativ zu `home/device/server-tools/`):
 
 Jedes Ereignis wird nur auf seinem neuen Topic veröffentlicht. Kein paralleles Publishing auf der vorherigen Topic-Struktur. `schema_version: 2` und `db_schema_version: 1` bleiben unverändert. Empfänger mit alter kategoriespezifischer Subscription müssen angepasst werden. Bei einem gemeinsamen Eingang erfolgt die Benachrichtigungsfilterung per Service oder Kategorie (ODER), damit überlappende Regeln nicht doppelt weiterleiten.
 
-Heartbeat-Standardintervall: 300 Sekunden; empfohlener Offline-Timeout: 660 Sekunden. Der Dispatcher veröffentlicht den Git-Commit unter `/var/lib/server-tools/public/revision`; .git bleibt root-only.
+Heartbeat-Standardintervall: 300 Sekunden; empfohlener Offline-Timeout: 660 Sekunden. Der Dispatcher veröffentlicht Git-Commit und Branch unter `/var/lib/server-tools/public/revision` und `/var/lib/server-tools/public/branch`; .git bleibt root-only. MQTT enthält `system.git_branch` und `db.system_git_branch` (String oder null).
 
 Keine Zugangsdaten ins Repository übernehmen. Node-RED und Datenbankschema server_tools sind getrennte Rollout-Schritte.
 
-## Automatischer ENV-Vorlagenabgleich
+## Automatischer Credential-Vorlagenabgleich
 
-Der Dispatcher gleicht bei jedem Lauf alle `config/*.env.example` mit gleichnamigen lokalen Dateien unter `/etc/server-tools/credentials/` ab. Neue Dateien werden angelegt, fehlende aktive Schlüssel mit Vorlagenwerten ergänzt, bestehende Werte und Kommentare erhalten. Nicht mehr in der Vorlage enthaltene aktive Schlüssel werden als `# DEPRECATED:` auskommentiert. Auskommentierte Zuweisungen in der Vorlage gelten als optionale gültige Schlüssel und werden nicht automatisch aktiviert. Dateien ohne Vorlage bleiben unverändert. Unterstützt werden einfache einzeilige Bash-Zuweisungen; komplexe oder mehrzeilige Dateien werden mit einer Warnung übersprungen. Der Abgleich wertet keine Zugangsdaten aus. Inhaltliche Änderungen erfolgen atomar, mit einem root-only Backup der vorherigen Version unter `credentials/.backups/<datei>.bak` (0600, eine Generation). Die aktive Datei bleibt root:server-tools 0640. Unveränderte Inhalte werden nicht neu geschrieben. Python 3 gehört zu den Framework-Abhängigkeiten.
+Der Dispatcher gleicht config/*.env.example über lib/config.py mit den gleichnamigen lokalen Credential-Dateien ab. Neue Standardwerte werden auskommentiert ergänzt, aktive lokale Werte bleiben erhalten, entfernte Schlüssel werden als DEPRECATED gekennzeichnet. Die Laufzeit liest aktuelle Standardwerte und lokale Overrides als Daten, nicht als Shellcode. Mehrdeutige alte Shell-Syntax wird mit wertfreier Diagnose abgelehnt; vor Umstellung gegebenenfalls lokal in eindeutige Literalwerte überführen. Aktive Dateien root:server-tools 0640, Backups root-only. Keine Ausgabe von Credential-Inhalten.
+
+## Framework-Deinstallation
+
+`manage-server-tools.sh uninstall --dry-run` zeigt den Umfang an. `uninstall --apply` entfernt nach Sperr- und Sicherheitsprüfung den Checkout, Cron-Eintrag, Launcher und verwaltete Logrotate-Regel. Lokale Einstellungen, State, Logs, Pakete, Servicekonto und externe Dienste bleiben erhalten. Externe Dienste mit Checkout-Abhängigkeit müssen vorher separat stillgelegt werden. Keine automatische Altlastenbereinigung.

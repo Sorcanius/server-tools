@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 """Standalone tests; no production files are touched."""
+import sys
+sys.dont_write_bytecode = True
 import importlib.util
 import os
 from pathlib import Path

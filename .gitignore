@@ -19,3 +19,10 @@ secrets*
 
 # Local override files
 *.local
+
+# Generated Python and editor files
+__pycache__/
+*.py[cod]
+*.swp
+*.swo
+*~

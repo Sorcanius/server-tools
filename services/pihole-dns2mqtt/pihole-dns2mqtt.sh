@@ -20,9 +20,9 @@ if [[ ! -r "$CONFIG_FILE" ]]; then
     exit 1
 fi
 
-# shellcheck disable=SC1090
-source "$CONFIG_FILE"
 source /opt/server-tools/lib/mqtt.sh
+SERVER_TOOLS_MQTT_CONFIG="$CONFIG_FILE"
+mqtt_load_config || exit 1
 if ! _mqtt_bool_true "${MQTT_NEW_ENABLED:-true}"; then exit 0; fi
 MQTT_STATIC_SYSTEM=$(mqtt_system_snapshot)
 MQTT_STATIC_HOSTNAME=$(jq -er '.hostname' <<< "$MQTT_STATIC_SYSTEM")
