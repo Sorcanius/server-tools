@@ -5,6 +5,13 @@ else
     SERVER_TOOLS_MQTT_CONFIG="${SERVER_TOOLS_MQTT_CONFIG:-/etc/server-tools/credentials/mqtt.env}"
 fi
 
+# Resolve the checkout from this library, not the caller's working directory.
+_mqtt_repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || _mqtt_repo=
+_mqtt_git_branch() {
+    [[ -n "$_mqtt_repo" && -d "$_mqtt_repo/.git" ]] || return 1
+    git -c safe.directory="$_mqtt_repo" -C "$_mqtt_repo" symbolic-ref --quiet --short HEAD 2>/dev/null
+}
+
 _mqtt_loaded=0
 mqtt_load_config() {
     (( _mqtt_loaded == 1 )) && return 0
@@ -77,7 +84,7 @@ mqtt_system_snapshot() {
 # Adding a field to details alone does not add a database column.
 mqtt_build_event() {
     local category=$1 service=$2 message=$3 exit_code=$4
-    local details_json=$5 system_json ts_utc ts_local event_id hostname_short
+    local details_json=$5 system_json ts_utc ts_local event_id hostname_short git_branch
     case "$category" in critical|error|warning|success|heartbeat|info|unknown|debug) ;; *) return 1 ;; esac
     [[ "$service" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || return 1
     [[ "$exit_code" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
@@ -89,11 +96,12 @@ mqtt_build_event() {
     if [[ -z "$hostname_short" ]]; then
         hostname_short=$(jq -er '.hostname' <<< "$system_json") || return 1
     fi
+    git_branch=$(_mqtt_git_branch) || git_branch=""
     ts_utc=$(date -u --iso-8601=seconds)
     ts_local=$(date --iso-8601=seconds)
     event_id="${hostname_short}-$(date +%s%N)-${BASHPID}-$RANDOM"
     jq -cen --argjson details "$details_json" --argjson system "$system_json" \
-        --arg event_id "$event_id" --arg timestamp_utc "$ts_utc" \
+        --arg event_id "$event_id" --arg git_branch "$git_branch" --arg timestamp_utc "$ts_utc" \
         --arg timestamp_local "$ts_local" --arg timezone_offset "$(date +%:z)" \
         --arg service "$service" --arg category "$category" --arg message "$message" \
         --argjson exit_code "$exit_code" '
@@ -102,6 +110,7 @@ mqtt_build_event() {
         def db_keys($s):
             if $s == "heartbeat" then ["uptime_seconds","server_tools_commit","interval_seconds"]
             elif $s == "pv-forecast" then ["forecast_id","generated_at_utc","forecast_date","provider","model_version","intervals","energy_wh","peak_w","peak_start_utc","complete_day","error_code","config_parameter","config_file","config_line","expected","action"]
+            elif $s == "server-tools-launcher" then ["error_code","config_parameter","config_file","config_line","expected","action"]
             elif $s == "debian-update" then ["updated","step","error"]
             elif $s == "mount-check" then ["repaired","failed","legacy_status","checked","reason"]
             elif $s == "project-zomboid" then ["available_version","installed_version","mod_check","mod_result","reasons","update_type","error"]
@@ -110,12 +119,12 @@ mqtt_build_event() {
             else [] end;
         if ($details | type) != "object" then error("details must be an object") else
         {schema_version:2,event_id:$event_id,
-         system:($system + {timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
+         system:($system + {git_branch:(if $git_branch=="" then null else $git_branch end),timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
          service:{name:$service},
          details:($details + {category:$category,message:$message,exit_code:$exit_code})}
         | . + {db: (
             {db_schema_version:1,schema_version:.schema_version,event_id:.event_id}
-            + (.system | select_keys(["hostname","fqdn","user","timestamp_utc","timestamp_local","timezone_offset","ip","mac","os","kernel","arch"]) | prefix("system_"))
+            + (.system | select_keys(["hostname","fqdn","user","timestamp_utc","timestamp_local","timezone_offset","ip","mac","os","kernel","arch","git_branch"]) | prefix("system_"))
             + {service_name:.service.name}
             + (.details | select_keys(["category","message","exit_code"] + db_keys($service)) | prefix("details_"))
         )} end'
