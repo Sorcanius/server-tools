@@ -71,7 +71,7 @@ Die Quelle ist jeweils `details.<Quellfeld>`. Gleiche Namen bleiben unverändert
 `timestamp` → `query_timestamp`, `request_id`, `client`, `client_id`, `client_ip`, `client_mac`, `domain`, `query_type`, `target`.
 
 
-Heartbeat hat damit 19 Spalten einschließlich `time`. `interval_s` entspricht aktuell dem Heartbeat-Standardintervall, nicht einem aus beliebigem Cron-Override ermittelten Intervall. Pi-hole `query_timestamp` ist der fachliche DNS-Zeitstempel (ISO-8601), nicht `time`. PV-Intervalle bleiben JSONB.
+Heartbeat hat damit 19 Spalten einschließlich `time`. `interval_s` ist das nominelle, gleichmäßige Intervall aus dem effektiven Scheduler-Zeitplan (zentraler Default oder aktiver lokaler Override). Bei unregelmäßigen Zeitplänen, eingeschränkten Kalendertagen oder manuellem Aufruf ohne Scheduler-Metadaten ist es null. Es beschreibt geplante Slots, nicht tatsächlich beobachtete Abstände inklusive Random-Delay, Ausfällen oder Sommerzeitwechsel. Pi-hole `query_timestamp` ist der fachliche DNS-Zeitstempel (ISO-8601), nicht `time`. PV-Intervalle bleiben JSONB.
 
 ## Rollout / Migration
 

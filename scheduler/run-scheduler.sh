@@ -89,13 +89,13 @@ cron_matches() {
 }
 
 launch_job() {
-    local job=$1 script=$2 user=$3 timeout_s=$4 stamp=$5 safe unit
+    local job=$1 script=$2 user=$3 timeout_s=$4 stamp=$5 interval_s=$6 safe unit
     safe=${job//[^a-zA-Z0-9_.-]/-}
     unit="server-tools-job-${safe}-${stamp}"
     if command -v systemd-run >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-        systemd-run --quiet --collect --unit="$unit"             /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" || return 1
+        systemd-run --quiet --collect --unit="$unit"             /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s" || return 1
     else
-        nohup /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s"             >/dev/null 2>&1 </dev/null &
+        nohup /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s"             >/dev/null 2>&1 </dev/null &
     fi
 }
 
@@ -153,7 +153,8 @@ while IFS='|' read -r job group schedule delay timeout_s run_user script; do
     if [[ -r "$pending" ]]; then
         read -r pending_slot due < "$pending" || true
         if [[ "$pending_slot" =~ ^[0-9]+$ && "$due" =~ ^[0-9]+$ ]] && (( now >= due )); then
-            if launch_job "$job" "$script" "$run_user" "$timeout_s" "$now"; then
+            interval_s=$(jq -r --arg job "$job" '.intervals[$job] // "null"' <<< "$configuration")
+            if launch_job "$job" "$script" "$run_user" "$timeout_s" "$now" "$interval_s"; then
                 printf '%s\n' "$pending_slot" > "$job_state/last-scheduled"
                 printf '%s\n' "$now" > "$job_state/last-launch"
                 rm -f "$pending"

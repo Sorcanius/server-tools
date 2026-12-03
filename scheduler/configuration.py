@@ -47,6 +47,40 @@ def valid_schedule(value):
                     return False
     return True
 
+def nominal_interval_seconds(schedule):
+    """Fixed daily-cycle interval of nominal cron slots, not execution jitter.
+
+    Restricted calendar fields or unequal cyclic gaps have no single interval.
+    Match the scheduler's minute/hour range and step semantics.
+    """
+    if not valid_schedule(schedule):
+        return None
+    minute, hour, dom, month, dow = schedule.split()
+    if (dom, month, dow) != ('*', '*', '*'):
+        return None
+
+    def expand(field, lo, hi):
+        values = set()
+        for atom in field.split(','):
+            base, sep, step = atom.partition('/')
+            stride = int(step) if sep else 1
+            if base == '*':
+                start, end = lo, hi
+            elif '-' in base:
+                start, end = map(int, base.split('-'))
+            else:
+                start = end = int(base)
+            values.update(range(start, end + 1, stride))
+        return sorted(values)
+
+    slots = [h * 60 + m for h in expand(hour, 0, 23)
+             for m in expand(minute, 0, 59)]
+    if not slots:
+        return None
+    gaps = {b - a for a, b in zip(slots, slots[1:] + [slots[0] + 1440])}
+    return gaps.pop() * 60 if len(gaps) == 1 else None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=('sync','read'))
@@ -78,7 +112,9 @@ def main():
                         raise cfg.ConfigError('CONFIG_INVALID_VALUE', target, key=key)
                 result.append(values)
         if args.action == 'read':
-            print(json.dumps(dict(groups=result[0], jobs=result[1])))
+            intervals = {key[:-len('.schedule')]: nominal_interval_seconds(value)
+                         for key, value in result[1].items() if key.endswith('.schedule')}
+            print(json.dumps(dict(groups=result[0], jobs=result[1], intervals=intervals)))
     except cfg.ConfigError as exc:
         print(json.dumps(exc.details('scheduler_aborted')), file=sys.stderr)
         return 1

@@ -21,6 +21,24 @@ class SchedulerTests(unittest.TestCase):
             self.assertTrue(sc.valid_schedule(value))
         for value in ('60 * * * *','*/0 * * * *','1-0 * * * *','* * * *','* * * * 8'):
             self.assertFalse(sc.valid_schedule(value))
+    def test_nominal_interval(self):
+        for schedule, expected in (
+            ('*/5 * * * *', 300), ('*/10 * * * *', 600),
+            ('* * * * *', 60), ('0,15,30,45 * * * *', 900),
+            ('17 * * * *', 3600), ('0 */2 * * *', 7200),
+            ('0 4 * * *', 86400), ('*/7 * * * *', None),
+            ('0 4 * * 1-5', None), ('0 0,6 * * *', None),
+            ('60 * * * *', None),
+        ):
+            with self.subTest(schedule=schedule):
+                self.assertEqual(sc.nominal_interval_seconds(schedule), expected)
+    def test_nominal_interval_from_effective_config(self):
+        _, jobs = sc.defaults('heartbeat|base|*/5 * * * *|0|60|server-tools|/opt/server-tools/test.sh')
+        for local, expected in (('# heartbeat.schedule=*/10 * * * *', 300),
+                                ('heartbeat.schedule=*/10 * * * *', 600),
+                                ('heartbeat.schedule=*/7 * * * *', None)):
+            effective = sc.cfg.effective(jobs, local)
+            self.assertEqual(sc.nominal_interval_seconds(effective['heartbeat.schedule']), expected)
     def test_credentials(self):
         for value in ("MQTT_PASSWORD='a$b c'","MQTT_PASSWORD=ordinary","MQTT_PASSWORD=\"abc\""):
             sc.cfg.validate_credential_syntax(value,'synthetic')

@@ -50,6 +50,8 @@ check() {
 }
 check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
  '.db.uptime_s == 123 and .db.interval_s == 300 and .db.git_commit == "abc" and (.db | length) == 19 and .details.future.x == 1 and (.db | has("future") | not)'
+check heartbeat heartbeat 0 '{"interval_seconds":600}' '.details.interval_seconds == 600 and .db.interval_s == 600'
+check heartbeat heartbeat 0 '{"interval_seconds":null}' '(.db | has("interval_s")) and .db.interval_s == null'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'
 check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '.db.intervals[0].energy_wh == 25 and .db.energy_wh == 25 and .db.complete_day == false and (.db | has("latitude") | not)'
 check server-tools-launcher error 1 '{"error_code":"CONFIG_INVALID_VALUE","config_parameter":"branch"}' '.db.error_code == "CONFIG_INVALID_VALUE" and .db.config_parameter == "branch"'
