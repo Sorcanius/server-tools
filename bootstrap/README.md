@@ -70,3 +70,57 @@ bash /opt/server-tools/bootstrap/manage-server-tools.sh sync
 ```
 
 Wenn die Sync-Konfiguration ungültig ist, kann der bereits aktualisierte Launcher ausdrücklich einmalig mit Wiederherstellungswerten synchronisieren: `/usr/local/sbin/server-tools-launcher --repair-sync`. Dies ändert keine lokalen Overrides und umgeht keine Sicherheits- oder Authentifizierungsprüfungen. Der Launcher wird weiterhin nicht automatisch aktualisiert. Details: [Konfigurationsstandard](../docs/configuration-standard.md).
+
+
+## Release-Kanäle
+
+Das Repository hat drei dauerhafte Branches:
+- development: neue Funktionen und Änderungen.
+- testing: gezielt übernommene Entwicklungsstände für Integrationstests.
+- main: getestete und freigegebene Änderungen für produktive Systeme.
+
+Freigaben erfolgen über Pull Requests; keine unfertigen Änderungen gemeinsam
+mit einer einzelnen fertigen Funktion promoten. Nach einem Fix in main die
+Änderung auch in testing und development übernehmen.
+
+Der aktualisierte Launcher liest die Branch-Auswahl ausschließlich aus
+`/etc/server-tools/config/branch.conf` (root:root, 0600).
+Ohne Datei bzw. aktiven Eintrag gilt main. Auf einem ausdrücklich dafür
+vorgesehenen Testsystem:
+
+```ini
+branch=testing
+```
+
+Zulässig sind nur main, testing und development. Der Launcher lädt nur den
+gewählten Branch (keine Tags). Ein Wechsel löst beim nächsten Launcher-Aufruf
+einen Sync aus; bei Fehlschlag gilt das Retry-Intervall. Ein Checkout des
+falschen Branches wird nicht an den Dispatcher übergeben. Ungültige oder
+unsichere Branch-Konfigurationen verhindern den normalen Lauf. Scheduler-Gruppen
+bleiben separat und lokale Dateien bleiben bei einem Branchwechsel erhalten;
+auf Testsystemen Gruppen und lokale Zugangsdaten vor dem ersten Lauf prüfen.
+
+Die Datei ist bewusst nicht Teil der automatischen sync.conf-Reconciliation:
+ein älterer Checkout kann die lokale Kanalwahl daher nicht entfernen. Bei
+`--repair-sync` wird ausdrücklich einmalig main verwendet; die lokale
+Kanalwahl bleibt erhalten. Für eine dauerhafte Rückkehr zunächst branch=main
+setzen und dann normal synchronisieren.
+
+Der bisherige installierte Launcher kennt die Branch-Auswahl noch nicht.
+Solange diese Änderung nur in testing liegt, müssen der überprüfte Launcher
+und die dazugehörige lib/config.py aus demselben testing-Commit auf dem
+Testsystem manuell und unter den bestehenden Launcher-/Repository-Locks
+installiert werden. Keine automatische Selbstaktualisierung. Erst danach
+branch.conf setzen, check-config prüfen und sync ausführen. Eine Neuinstallation
+beginnt weiterhin auf main. Nach Freigabe in main reicht die reguläre,
+ausdrückliche launcher-update-Prozedur auf bestehenden Systemen.
+
+Offline-Tests:
+```bash
+python3 -B tests/launcher-branch.py
+bash -n bootstrap/server-tools-launcher.sh
+```
+
+Integrationstest in einem separaten Testsystem erforderlich: main -> testing
+-> development -> main, ungültige Konfiguration, gesperrtes Repository,
+fehlgeschlagener Fetch, Retry-Intervall, expliziter Repair und lokale Daten.
