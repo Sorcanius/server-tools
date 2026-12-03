@@ -5,6 +5,7 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo/lib/mqtt.sh"
 MQTT_STATIC_SYSTEM='{"hostname":"test","fqdn":"test.local","user":"server-tools","ip":null,"mac":null,"os":"Debian","kernel":"6.1","arch":"x86_64"}'
 MQTT_STATIC_HOSTNAME=test
+_mqtt_git_branch() { printf '%s\n' testing; }
 # Avoid reading production credentials or performing any network operation.
 _mqtt_loaded=1
 MQTT_HOST=example.invalid MQTT_PORT=1883 MQTT_USER='' MQTT_PASSWORD='' MQTT_NEW_ENABLED=true
@@ -15,6 +16,7 @@ check() {
       '.schema_version == 2 and .db.db_schema_version == 1 and
        .db.schema_version == 2 and .db.event_id == .event_id and
        .db.system_hostname == "test" and .db.system_ip == null and
+       .system.git_branch == "testing" and .db.system_git_branch == .system.git_branch and
        .db.system_timestamp_utc == .system.timestamp_utc and
        .db.service_name == $service and .service.name == $service and
        .db.details_category == $category and .db.details_exit_code == $rc and
@@ -33,6 +35,7 @@ check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"serve
  '.db.details_uptime_seconds == 123 and .db.details_interval_seconds == 300 and .details.future.x == 1 and (.db | has("details_future") | not)'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.details_category == "debug" and .details.diagnostic == "test" and (.db | has("details_diagnostic") | not)'
 check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '.db.details_intervals[0].energy_wh == 25 and .db.details_energy_wh == 25 and .db.details_complete_day == false and (.db | has("details_latitude") | not)'
+check server-tools-launcher error 1 '{"error_code":"CONFIG_INVALID_VALUE","config_parameter":"branch"}' '.db.details_error_code == "CONFIG_INVALID_VALUE" and .db.details_config_parameter == "branch"'
 check debian-update success 0 '{"updated":true}' '.db.details_updated == true'
 check debian-update error 100 '{"step":"apt update","error":"test"}' '.db.details_step == "apt update" and .db.details_error == "test"'
 check mount-check warning 0 '{"repaired":["/mnt/a"],"failed":[],"legacy_status":0,"checked":2,"reason":"mountpoints_repaired"}' \
@@ -67,4 +70,7 @@ if mqtt_topic heartbeat invalid test.local >/dev/null; then exit 1; fi
 _mqtt_pub() { echo 'Unexpected publish' >&2; return 0; }
 if mqtt_publish_prepared "$(jq -c '.service.name = "bad/service"' <<< "$payload")"; then exit 1; fi
 if mqtt_publish_prepared "$(jq -c '.system.fqdn = null' <<< "$payload")"; then exit 1; fi
+_mqtt_git_branch() { return 1; }
+payload=$(mqtt_build_event info heartbeat Test 0 '{}')
+jq -e '.system.git_branch == null and .db.system_git_branch == null and (.system | has("git_branch")) and (.db | has("system_git_branch"))' <<< "$payload" >/dev/null
 echo 'All MQTT contract tests passed (no network or disk operations).'
