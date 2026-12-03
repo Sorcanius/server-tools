@@ -71,6 +71,9 @@ for path in "${root_read[@]}"; do set_root_file 600 "$path"; done
 
 # Shared framework libraries/helpers: root owns them; server-tools may read/execute.
 set_group_file 640 "$account" "$repo/lib/mqtt.sh"
+set_group_file 640 "$account" "$repo/lib/config.py"
+set_group_file 640 "$account" "$repo/jobs/pv-forecast/forecast.py"
+set_group_file 640 "$account" "$repo/jobs/pv-forecast/config.conf"
 set_group_file 640 "$account" "$repo/lib/system-monitor-config.py"
 set_group_file 640 "$account" "$repo/config/system-monitor-thresholds.conf"
 set_group_file 750 "$account" "$repo/services/pihole-dns2mqtt/pihole-dns2mqtt.sh"
@@ -137,6 +140,9 @@ verify_dir_mode() {
 for path in "${root_exec[@]}"; do verify_file_mode root root 755 "$path"; done
 for path in "${root_read[@]}"; do verify_file_mode root root 600 "$path"; done
 verify_file_mode root "$account" 640 "$repo/lib/mqtt.sh"
+verify_file_mode root "$account" 640 "$repo/lib/config.py"
+verify_file_mode root "$account" 640 "$repo/jobs/pv-forecast/forecast.py"
+verify_file_mode root "$account" 640 "$repo/jobs/pv-forecast/config.conf"
 verify_file_mode root "$account" 640 "$repo/lib/system-monitor-config.py"
 verify_file_mode root "$account" 640 "$repo/config/system-monitor-thresholds.conf"
 verify_file_mode root "$account" 750 "$repo/services/pihole-dns2mqtt/pihole-dns2mqtt.sh"

@@ -33,6 +33,11 @@ if ! /usr/bin/python3 -I "$repo/lib/system-monitor-config.py" sync; then
     echo "server-tools: system-monitor configuration sync failed" >&2
 fi
 
+# Optional PV configuration is managed with the common configuration lifecycle.
+if ! /usr/bin/python3 -I "$repo/jobs/pv-forecast/forecast.py" sync; then
+    echo "server-tools: pv-forecast configuration sync failed" >&2
+fi
+
 groups=/etc/server-tools/scheduler/scheduler-groups.conf
 if [[ ! -e "$groups" ]]; then
     install -o root -g root -m 600 /dev/null "$groups"
