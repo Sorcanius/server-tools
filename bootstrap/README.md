@@ -83,8 +83,8 @@ Freigaben erfolgen über Pull Requests; keine unfertigen Änderungen gemeinsam
 mit einer einzelnen fertigen Funktion promoten. Nach einem Fix in main die
 Änderung auch in testing und development übernehmen.
 
-Der aktualisierte Launcher liest die Branch-Auswahl ausschließlich aus
-`/etc/server-tools/config/branch.conf` (root:root, 0600).
+Der aktualisierte Launcher liest die Branch-Auswahl aus
+`/etc/server-tools/config/sync.conf` (root:root, 0600).
 Ohne Datei bzw. aktiven Eintrag gilt main. Auf einem ausdrücklich dafür
 vorgesehenen Testsystem:
 
@@ -100,20 +100,18 @@ unsichere Branch-Konfigurationen verhindern den normalen Lauf. Scheduler-Gruppen
 bleiben separat und lokale Dateien bleiben bei einem Branchwechsel erhalten;
 auf Testsystemen Gruppen und lokale Zugangsdaten vor dem ersten Lauf prüfen.
 
-Die Datei ist bewusst nicht Teil der automatischen sync.conf-Reconciliation:
-ein älterer Checkout kann die lokale Kanalwahl daher nicht entfernen. Bei
-`--repair-sync` wird ausdrücklich einmalig main verwendet; die lokale
-Kanalwahl bleibt erhalten. Für eine dauerhafte Rückkehr zunächst branch=main
-setzen und dann normal synchronisieren.
+Ein aktiver branch-Eintrag in sync.conf hat Vorrang. Fehlt er, wird eine
+vorhandene alte branch.conf weiterhin gelesen; ohne beide gilt main.
+Bei der Umstellung den bisherigen Wert explizit in sync.conf übernehmen,
+check-config prüfen und erst dann die alte branch.conf entfernen.
+Ältere Checkout-Versionen können branch als DEPRECATED markieren; der neue
+Launcher berücksichtigt diese Markierung weiterhin. Für eine bewusste Änderung
+einen aktiven branch-Eintrag setzen. Bei --repair-sync wird einmalig main
+verwendet; lokale Einstellungen bleiben erhalten.
 
-Der bisherige installierte Launcher kennt die Branch-Auswahl noch nicht.
-Solange diese Änderung nur in testing liegt, müssen der überprüfte Launcher
-und die dazugehörige lib/config.py aus demselben testing-Commit auf dem
-Testsystem manuell und unter den bestehenden Launcher-/Repository-Locks
-installiert werden. Keine automatische Selbstaktualisierung. Erst danach
-branch.conf setzen, check-config prüfen und sync ausführen. Eine Neuinstallation
-beginnt weiterhin auf main. Nach Freigabe in main reicht die reguläre,
-ausdrückliche launcher-update-Prozedur auf bestehenden Systemen.
+Launcher und Bibliothek müssen ausdrücklich gemeinsam mit launcher-update
+aktualisiert werden. Bis dahin verwendet der alte Launcher branch.conf.
+Eine Neuinstallation beginnt weiterhin auf main.
 
 Offline-Tests:
 ```bash
