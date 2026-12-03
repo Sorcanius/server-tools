@@ -335,14 +335,26 @@ def launcher_branch(target):
 
 
 def validate_credential_syntax(text, path):
-    # Legacy ENV syntax may have shell expansion or escaping. Reject ambiguous
-    # input on both the read and reconciliation paths. Never evaluate it.
+    # Reject ambiguous legacy shell syntax without evaluating it.
     for number, key, raw in assignments(text, path):
         value = raw.strip()
         if value.startswith("'"):
             if not re.fullmatch(r"'[^']*'(?:[ \t]*|[ \t]+#.*)", value):
                 raise ConfigError('CONFIG_INVALID_SYNTAX', path, number, key)
-        elif any(ch in value for ch in ('
+        elif any(ch in value for ch in (chr(36), chr(96), chr(92))):
+            raise ConfigError('CONFIG_INVALID_SYNTAX', path, number, key,
+                              'Literal value; single quotes for shell metacharacters')
+        elif not value.startswith('"'):
+            plain = re.split(r'[ \t]+#', value, maxsplit=1)[0].strip()
+            if plain.startswith('#'):
+                continue
+            if re.search(r"""[\s'";&|<>()]""", plain):
+                raise ConfigError('CONFIG_INVALID_SYNTAX', path, number, key,
+                                  'Quote literal credential values')
+    parse(text, path)
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['read', 'read-credentials', 'sync', 'launcher-settings', 'launcher-branch'])
     parser.add_argument('--defaults', type=Path)
@@ -370,56 +382,6 @@ def validate_credential_syntax(text, path):
                                    mode=int(args.mode, 8) if args.gid is not None else None)
             if args.action == 'read-credentials':
                 validate_credential_syntax(local or '', args.local)
-            print(json.dumps(effective(central, local or '', args.defaults, args.local),
-                             ensure_ascii=True))
-    except ConfigError as exc:
-        print(json.dumps(exc.details('sync_aborted' if args.action == 'sync' else 'read_aborted')),
-              file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == '__main__':
-    sys.exit(main())
-, chr(96), chr(92))):
-            raise ConfigError('CONFIG_INVALID_SYNTAX', path, number, key,
-                              'Literal value; single quotes for shell metacharacters')
-        elif not value.startswith('"'):
-            plain = re.split(r'[ \t]+#', value, maxsplit=1)[0].strip()
-            if plain.startswith('#'):
-                continue
-            if re.search(r"""[\s'";&|<>()]""", plain):
-                raise ConfigError('CONFIG_INVALID_SYNTAX', path, number, key,
-                                  'Quote literal credential values')
-    parse(text, path)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['read', 'sync', 'launcher-settings', 'launcher-branch'])
-    parser.add_argument('--defaults', type=Path)
-    parser.add_argument('--local', required=True, type=Path)
-    parser.add_argument('--gid', type=int)
-    parser.add_argument('--mode', choices=['600', '640'], default='640')
-    args = parser.parse_args()
-    if args.action != 'launcher-branch' and args.defaults is None:
-        parser.error('--defaults required for this action')
-    try:
-        if args.action == 'launcher-branch':
-            print(launcher_branch(args.local))
-        elif args.action == 'sync':
-            if args.gid is None:
-                parser.error('--gid required for sync')
-            print(sync(args.defaults, args.local, args.gid, int(args.mode, 8)))
-        elif args.action == 'launcher-settings':
-            values, diagnostic = launcher_settings(args.defaults, args.local)
-            if diagnostic:
-                print(json.dumps(diagnostic), file=sys.stderr)
-            print('\t'.join(map(str, values)))
-        else:
-            central, _ = read_secure(args.defaults)
-            local, _ = read_secure(args.local, optional=True, gid=args.gid,
-                                   mode=int(args.mode, 8) if args.gid is not None else None)
             print(json.dumps(effective(central, local or '', args.defaults, args.local),
                              ensure_ascii=True))
     except ConfigError as exc:
