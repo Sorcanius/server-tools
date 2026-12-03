@@ -46,6 +46,7 @@ root_exec=(
     "$repo/bootstrap/manage-server-tools.sh"
     "$repo/bootstrap/server-tools-launcher.sh"
     "$repo/bootstrap/setup-mqtt-env.sh"
+    "$repo/bootstrap/setup-logrotate.sh"
     "$repo/bootstrap/sync-env.py"
     "$repo/scheduler/run-job.sh"
     "$repo/scheduler/run-scheduler.sh"
@@ -64,6 +65,7 @@ root_read=(
     "$repo/config/base-packages.conf"
     "$repo/config/jobs.conf"
     "$repo/config/sync.conf"
+    "$repo/config/logrotate.conf"
     "$repo/projects/project-zomboid/systemd/zomboid.service"
     "$repo/projects/project-zomboid/systemd/zomboid.socket"
 )

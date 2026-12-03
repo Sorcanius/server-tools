@@ -12,9 +12,11 @@ Fachliche Projekte, Tools, Services und Jobs bleiben separat.
 - GitHub Actions: Offline-Framework-Tests.
 - Status/Health-Check und aktualisierte Hauptdokumentation.
 
+- Zentrale Logrotation: tägliche Prüfung über das System-logrotate, 14 Generationen,
+  maxsize 10M, gzip mit delaycompress, copytruncate für offene Logdateien.
+  Integrationstest und Prüfung vorhandener lokaler Regeln erforderlich.
+
 ## Weitere Arbeitspakete
-- Zentrale Logrotation: Launcher und Joblogs, root-only; Langläufer mit offenen
-  Dateideskriptoren und vorhandene lokale Logrotate-Regeln berücksichtigen.
 - Framework-Fehlerbehandlung: strukturierte MQTT-Fehler auch bei Sync- und
   Dispatcherfehlern; keine Ausführung von unvollständigem Checkout.
 - Konfigurationsverwaltung: Scheduler-Overrides und Credential-Dateien

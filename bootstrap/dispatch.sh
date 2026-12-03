@@ -19,6 +19,10 @@ fi
 install -d -o root -g root -m 700     /etc/server-tools/config     /etc/server-tools/scheduler     /var/lib/server-tools/scheduler     /var/lib/server-tools/scheduler/jobs     /var/log/server-tools/jobs     /run/server-tools/locks
 install -d -o root -g root -m 755 /var/lib/server-tools/projects
 
+if ! /usr/bin/bash "$repo/bootstrap/setup-logrotate.sh"; then
+    echo "server-tools: logrotate configuration failed; leaving independent jobs available" >&2
+fi
+
 # Bootstrap configuration lifecycle uses the common library; the independent
 # installed launcher still reads its settings without depending on the checkout.
 if ! /usr/bin/python3 -I -B "$repo/lib/config.py" sync \
