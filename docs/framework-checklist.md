@@ -1,38 +1,35 @@
-# Framework-Checkliste vor dem ersten Release
+# Framework-Abschluss vor dem ersten Release
 
-Geltungsbereich: Installation, Sync, Branches, Dateirechte, Konfiguration,
-Bibliotheken, Scheduler-Infrastruktur, Logs, Tests und Dokumentation.
-Fachliche Projekte, Tools, Services und Jobs bleiben separat.
+Implementierung in development; keine Freigabe ohne Integrationstest.
+Fachliche Projekte, Tools, Jobs und Services bleiben getrennt.
 
-## Implementiert, Integrationstest erforderlich
-- Git-Ausführungsattribute an apply-permissions.sh angeglichen.
-- Python-Bytecode bei regulären Aufrufen und Tests unterdrückt.
-- Branch-Metadaten für nicht privilegierte MQTT-Sender über öffentliche Datei.
-- Gitignore, LF-Regeln und EditorConfig.
-- GitHub Actions: Offline-Framework-Tests.
-- Status/Health-Check und aktualisierte Hauptdokumentation.
+## Implementiert – gemeinsam zu prüfen
+- Git-Dateiattribute, Python-Cache, Gitignore, LF und EditorConfig.
+- Drei Release-Kanäle; Branch-Metadaten für nicht privilegierte Sender.
+- Gemeinsame Konfigurationspflege für Sync, Scheduler und Credentials.
+- Strukturierte Framework-Fehler, Wiederholungsbegrenzung und Recovery.
+- Logrotate täglich, 14 Generationen, 10 MiB bei Aufruf, copytruncate.
+- Framework-Abhängigkeiten automatisch ergänzen; APT-Fehlerretry begrenzt.
+- Checkout-Sperre und Integritätsprüfung; bestehende Repository-Locks.
+- Status/Health-Check rein diagnostisch; explizites Launcher-Update.
+- Framework-Deinstallation mit Dry-Run und Erhalt lokaler Daten.
+- CI und Offline-Tests.
 
-- Zentrale Logrotation: tägliche Prüfung über das System-logrotate, 14 Generationen,
-  maxsize 10M, gzip mit delaycompress, copytruncate für offene Logdateien.
-  Integrationstest und Prüfung vorhandener lokaler Regeln erforderlich.
+## Vor Freigabe
+- Offline-Tests und CI vollständig prüfen.
+- DevContainer: Sync, Launcher-Update, Health-Check, Scheduler-Overrides,
+  MQTT als root und server-tools ohne Ausgabe von Geheimnissen prüfen.
+- Tatsächliche Logrotation, konkurrierende Locks, unterbrochener Checkout,
+  Launcher-/Helper-Update bei Unterbrechung und frische Installation in
+  entbehrlicher Testinstanz prüfen.
+- Deinstallation ausschließlich in entbehrlicher Instanz testen.
+- Branch Protection und Release-Tags erst beim offiziellen Release.
+- Altlastenbereinigung und fachliche Migration separat.
 
-- Framework-Fehlerbehandlung: strukturierte Fehler für Sync, Konfiguration,
-  Dispatcher, Berechtigungen, Abhängigkeiten, Logrotation und Scheduler.
-  MQTT-Versuche pro Stufe/Fehlercode auf 900 s begrenzt; Recovery nach erfolgreicher
-  Stufenprüfung. Unsichere oder unvollständige Checkouts bleiben lokal protokolliert.
-  Explizites Launcher-Update und Integrationstests erforderlich.
-
-## Weitere Arbeitspakete
-- Konfigurationsverwaltung: Scheduler-Overrides und Credential-Dateien
-  getrennt prüfen; keine Auswertung beliebiger Shell-Daten durch neue Parser.
-- Abhängigkeiten: Bootstrap-Mindestpakete und zentralen Paketabgleich
-  unterscheiden; Paketfehler, APT-Locks und erneute Prüfung testen.
-- Sync-Abbruch während Reset/Checkout, Wiederanlauf und Sperren mit Langläufern
-  testen; atomare Checkout-Strategie erst nach Prüfung der Dienstpfade.
-- Launcher-Update bei Unterbrechung und Versionskonflikt testen.
-- Deinstallationskonzept: geplante Jobs stoppen, keine gemeinsam genutzten
-  Pakete entfernen, lokale Daten standardmäßig erhalten, Dry-Run.
-- Vor Release: Branch Protection und Release-Tags bewusst konfigurieren.
-
-Keine persönlichen Einstellungen oder Zugangsdaten ins Repository übernehmen.
-Freigabe erst nach Tests auf development und testing.
+## Grenzen
+- Checkout-Schutz ist kein atomarer Austausch des gesamten Baums.
+- Launcher und Helper werden einzeln atomar installiert; gemeinsamer
+  atomarer Versionswechsel ist noch nicht implementiert.
+- Unsicherer Checkout: lokale Fehlerprotokollierung statt Ausführung seines Codes.
+- Logrotation ist keine kontinuierliche Speichergrenze.
+- Externe Shell-ENV-Verbraucher müssen vor Rollout separat geprüft werden.

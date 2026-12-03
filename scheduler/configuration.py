@@ -2,7 +2,6 @@
 """Derive scheduler defaults from jobs.conf; use the shared file lifecycle."""
 import argparse
 import json
-import pwd
 from pathlib import Path
 import re
 import sys

@@ -179,3 +179,7 @@ Tests: `python3 -B tests/config.py`, anschließend auf dem Zielgerät nach expli
 ### Migration Scheduler
 
 Die Gruppen und Job-Overrides werden aus config/jobs.conf abgeleitet und durch lib/config.py gepflegt. Gruppen bleiben standardmäßig deaktiviert. Der Scheduler liest die effektiven Werte als JSON aus der gemeinsamen Bibliothek; bestehende aktive Freigaben bleiben erhalten. Ungültige bekannte Overrides führen zum Abbruch des Scheduler-Laufs. Die Cron-Auswertung bleibt beim Scheduler. MQTT-ENV-Dateien behalten bis zur gesonderten Verbraucherprüfung ihre bisherige Syntax.
+
+### Migration Credential-Dateien
+
+Die bisherige ENV-Synchronisierung verwendet nun lib/config.py. MQTT-Verbraucher lesen effektive Werte über read-credentials; kein source der Credential-Datei. Mehrdeutige Shell-Expansionen und Escape-Syntax werden sowohl beim Lesen als auch beim Abgleich abgelehnt. Bestehende eindeutige Literalwerte bleiben unverändert. Integrationstest mit lokalen Zugangsdaten erforderlich; keine Ausgabe der Werte.

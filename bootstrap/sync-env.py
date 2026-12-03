@@ -27,14 +27,7 @@ def main():
             # credential interpretation. No raw values in diagnostics.
             text, _ = cfg.read_secure(target, optional=True, gid=gid, mode=0o640)
             if text is not None:
-                for number, key, raw in cfg.assignments(text, target):
-                    value = raw.strip()
-                    if value.startswith("'"):
-                        pass
-                    elif any(ch in value for ch in ('$', chr(96), chr(92))):
-                        raise cfg.ConfigError('CONFIG_INVALID_SYNTAX', target, number, key,
-                                              'Literal value; single quotes for shell metacharacters')
-                cfg.parse(text, target)
+                cfg.validate_credential_syntax(text, target)
             print(f'{name}: {cfg.sync(template, target, gid, 0o640)}')
         except cfg.ConfigError as exc:
             print(json.dumps(exc.details('sync_aborted')), file=sys.stderr)

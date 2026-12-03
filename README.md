@@ -82,7 +82,7 @@ Scheduler-Basis, MQTT, Debian-Update, Mount-Check und die erste Project-Zomboid-
 
 Neue Job-Gruppen werden lokal immer als deaktiviert angelegt. Erst ein lokales Opt-in unter /etc/server-tools/scheduler/scheduler-groups.conf aktiviert Jobs auf einem Gerät.
 
-Noch nicht vollständig umgesetzt sind unter anderem allgemeiner Vorlagenabgleich, die geplante zentrale Logrotation, Health-Checks und die spätere automatisierte Bereinigung der Altinstallationen. Siehe MIGRATION.md.
+Die Framework-Basis umfasst gemeinsamen Konfigurationsabgleich, Logrotation, Health-Check und strukturierte Fehlerdiagnostik. Integrationsprüfung und Freigabe siehe docs/framework-checklist.md; die Bereinigung von Altinstallationen bleibt eine getrennte Migration.
 
 
 ## Strukturregeln
@@ -170,6 +170,10 @@ Heartbeat-Standardintervall: 300 Sekunden; empfohlener Offline-Timeout: 660 Seku
 
 Keine Zugangsdaten ins Repository übernehmen. Node-RED und Datenbankschema server_tools sind getrennte Rollout-Schritte.
 
-## Automatischer ENV-Vorlagenabgleich
+## Automatischer Credential-Vorlagenabgleich
 
-Der Dispatcher gleicht bei jedem Lauf alle `config/*.env.example` mit gleichnamigen lokalen Dateien unter `/etc/server-tools/credentials/` ab. Neue Dateien werden angelegt, fehlende aktive Schlüssel mit Vorlagenwerten ergänzt, bestehende Werte und Kommentare erhalten. Nicht mehr in der Vorlage enthaltene aktive Schlüssel werden als `# DEPRECATED:` auskommentiert. Auskommentierte Zuweisungen in der Vorlage gelten als optionale gültige Schlüssel und werden nicht automatisch aktiviert. Dateien ohne Vorlage bleiben unverändert. Unterstützt werden einfache einzeilige Bash-Zuweisungen; komplexe oder mehrzeilige Dateien werden mit einer Warnung übersprungen. Der Abgleich wertet keine Zugangsdaten aus. Inhaltliche Änderungen erfolgen atomar, mit einem root-only Backup der vorherigen Version unter `credentials/.backups/<datei>.bak` (0600, eine Generation). Die aktive Datei bleibt root:server-tools 0640. Unveränderte Inhalte werden nicht neu geschrieben. Python 3 gehört zu den Framework-Abhängigkeiten.
+Der Dispatcher gleicht config/*.env.example über lib/config.py mit den gleichnamigen lokalen Credential-Dateien ab. Neue Standardwerte werden auskommentiert ergänzt, aktive lokale Werte bleiben erhalten, entfernte Schlüssel werden als DEPRECATED gekennzeichnet. Die Laufzeit liest aktuelle Standardwerte und lokale Overrides als Daten, nicht als Shellcode. Mehrdeutige alte Shell-Syntax wird mit wertfreier Diagnose abgelehnt; vor Umstellung gegebenenfalls lokal in eindeutige Literalwerte überführen. Aktive Dateien root:server-tools 0640, Backups root-only. Keine Ausgabe von Credential-Inhalten.
+
+## Framework-Deinstallation
+
+`manage-server-tools.sh uninstall --dry-run` zeigt den Umfang an. `uninstall --apply` entfernt nach Sperr- und Sicherheitsprüfung den Checkout, Cron-Eintrag, Launcher und verwaltete Logrotate-Regel. Lokale Einstellungen, State, Logs, Pakete, Servicekonto und externe Dienste bleiben erhalten. Externe Dienste mit Checkout-Abhängigkeit müssen vorher separat stillgelegt werden. Keine automatische Altlastenbereinigung.

@@ -24,15 +24,16 @@ _mqtt_git_branch() {
 _mqtt_loaded=0
 mqtt_load_config() {
     (( _mqtt_loaded == 1 )) && return 0
-    local values key
+    local values key value
     local config_gid
     config_gid=$(getent group server-tools | cut -d: -f3) || return 1
     [[ "$config_gid" =~ ^[0-9]+$ ]] || return 1
-    values=$(/usr/bin/python3 -I -B "$_mqtt_repo/lib/config.py" read \
+    values=$(/usr/bin/python3 -I -B "$_mqtt_repo/lib/config.py" read-credentials \
         --defaults "$_mqtt_repo/config/mqtt.env.example" \
         --local "$SERVER_TOOLS_MQTT_CONFIG" --gid "$config_gid" --mode 640) || return 1
     for key in MQTT_HOST MQTT_PORT MQTT_USER MQTT_PASSWORD MQTT_NEW_ENABLED; do
-        printf -v "$key" '%s' "$(jq -er --arg key "$key" '.[$key] | strings' <<< "$values")" || return 1
+        value=$(jq -er --arg key "$key" '.[$key] | strings' <<< "$values") || return 1
+        printf -v "$key" '%s' "$value"
     done
     [[ "$MQTT_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( MQTT_PORT <= 65535 )) || {
         echo 'server-tools mqtt: CONFIG_INVALID_VALUE MQTT_PORT' >&2; return 1;
