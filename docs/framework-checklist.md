@@ -16,9 +16,13 @@ Fachliche Projekte, Tools, Services und Jobs bleiben separat.
   maxsize 10M, gzip mit delaycompress, copytruncate für offene Logdateien.
   Integrationstest und Prüfung vorhandener lokaler Regeln erforderlich.
 
+- Framework-Fehlerbehandlung: strukturierte Fehler für Sync, Konfiguration,
+  Dispatcher, Berechtigungen, Abhängigkeiten, Logrotation und Scheduler.
+  MQTT-Versuche pro Stufe/Fehlercode auf 900 s begrenzt; Recovery nach erfolgreicher
+  Stufenprüfung. Unsichere oder unvollständige Checkouts bleiben lokal protokolliert.
+  Explizites Launcher-Update und Integrationstests erforderlich.
+
 ## Weitere Arbeitspakete
-- Framework-Fehlerbehandlung: strukturierte MQTT-Fehler auch bei Sync- und
-  Dispatcherfehlern; keine Ausführung von unvollständigem Checkout.
 - Konfigurationsverwaltung: Scheduler-Overrides und Credential-Dateien
   getrennt prüfen; keine Auswertung beliebiger Shell-Daten durch neue Parser.
 - Abhängigkeiten: Bootstrap-Mindestpakete und zentralen Paketabgleich

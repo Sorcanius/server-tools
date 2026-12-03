@@ -20,5 +20,7 @@ jobs:
           python3 -B tests/launcher-branch.py
       - name: MQTT contract
         run: bash tests/mqtt-contract.sh
+      - name: Framework incident reporting
+        run: sudo bash tests/framework-events.sh
       - name: Clean checkout
         run: test -z "$(git status --porcelain --untracked-files=all)"

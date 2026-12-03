@@ -27,7 +27,7 @@ framework_failure() {
     now=$(_framework_now) || return 0
     previous=$(cat "$file" 2>/dev/null || true)
     # A new error code is a different incident; identical errors repeat after 900 s.
-    if [[ "$previous" =~ ^([A-Z_]+)\ ([0-9]{1,12})$ && "${BASH_REMATCH[1]}" == "$code" ]] &&
+    if [[ ! -e "$_framework_state/$stage.recovery" && "$previous" =~ ^([A-Z_]+)\ ([0-9]{1,12})$ && "${BASH_REMATCH[1]}" == "$code" ]] &&
        (( now >= BASH_REMATCH[2] && now - BASH_REMATCH[2] < 900 )); then return 0; fi
     _framework_write "$file" "$code $now" || return 0
     rm -f -- "$_framework_state/$stage.recovery"
