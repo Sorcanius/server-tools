@@ -101,6 +101,8 @@ if mqtt_publish_prepared "$(jq -c '.system.fqdn = null' <<< "$payload")"; then e
 if mqtt_publish_prepared "$(jq -c '.db.db_version = 999' <<< "$payload")"; then exit 1; fi
 # Invalid timestamps must never reach the publisher, including old queue
 # events projected onto the new contract. Count attempts to catch bypasses.
+publish_attempts=0
+_mqtt_pub() { publish_attempts=$((publish_attempts + 1)); return 0; }
 for mutation in \
     'del(.db.time)' \
     '.db.time = null' \
@@ -108,26 +110,32 @@ for mutation in \
     '.db.time = ""' \
     'del(.system.timestamp_utc)' \
     '.db.time = "2001-01-01T00:00:00+00:00"' \
-    '.db.time = .system.timestamp_utc = "invalid"' \
-    '.db.time = .system.timestamp_utc = "2026-02-29T12:34:56+00:00"' \
-    '.db.time = .system.timestamp_utc = "2026-04-31T12:34:56+00:00"' \
-    '.db.time = .system.timestamp_utc = "1900-02-29T12:34:56Z"' \
-    '.db.time = .system.timestamp_utc = "0000-01-01T12:34:56Z"' \
-    '.db.time = .system.timestamp_utc = "2026-01-01T24:00:00Z"' \
-    '.db.time = .system.timestamp_utc = "2026-01-01T12:60:00Z"' \
-    '.db.time = .system.timestamp_utc = "2026-01-01T12:34:60Z"' \
-    '.db.time = .system.timestamp_utc = "2026-01-01T12:34:56+01:00"' \
-    '.db.time = .system.timestamp_utc = "2026-01-01T12:34:56Z\n"'; do
-    if mqtt_publish_prepared "$(jq -c "$mutation" <<< "$payload")" >/dev/null 2>&1; then
+    '(.db.time, .system.timestamp_utc) = "invalid"' \
+    '(.db.time, .system.timestamp_utc) = "2026-02-29T12:34:56+00:00"' \
+    '(.db.time, .system.timestamp_utc) = "2026-04-31T12:34:56+00:00"' \
+    '(.db.time, .system.timestamp_utc) = "1900-02-29T12:34:56Z"' \
+    '(.db.time, .system.timestamp_utc) = "0000-01-01T12:34:56Z"' \
+    '(.db.time, .system.timestamp_utc) = "2026-01-01T24:00:00Z"' \
+    '(.db.time, .system.timestamp_utc) = "2026-01-01T12:60:00Z"' \
+    '(.db.time, .system.timestamp_utc) = "2026-01-01T12:34:60Z"' \
+    '(.db.time, .system.timestamp_utc) = "2026-01-01T12:34:56+01:00"' \
+    '(.db.time, .system.timestamp_utc) = "2026-01-01T12:34:56Z\n"'; do
+    # Generate the fixture outside the conditional so jq errors fail the test.
+    mutated=$(jq -ce "$mutation" <<< "$payload")
+    if mqtt_publish_prepared "$mutated" >/dev/null 2>&1; then
         echo "Invalid time accepted: $mutation" >&2
         exit 1
     fi
 done
-if mqtt_publish_prepared "$(jq -c 'del(.system.timestamp_utc)' <<< "$legacy")" >/dev/null 2>&1; then exit 1; fi
-if mqtt_publish_prepared "$(jq -c '.system.timestamp_utc = "2026-02-30T00:00:00Z"' <<< "$legacy")" >/dev/null 2>&1; then exit 1; fi
+mutated=$(jq -ce 'del(.system.timestamp_utc)' <<< "$legacy")
+if mqtt_publish_prepared "$mutated" >/dev/null 2>&1; then exit 1; fi
+mutated=$(jq -ce '.system.timestamp_utc = "2026-02-30T00:00:00Z"' <<< "$legacy")
+if mqtt_publish_prepared "$mutated" >/dev/null 2>&1; then exit 1; fi
+[[ "$publish_attempts" == 0 ]]
+echo 'OK invalid event timestamps rejected (including legacy queue)'
 # A valid historical timestamp is preserved exactly, not refreshed on retry.
 for timestamp in '2000-02-29T12:34:56Z' '2024-02-29T00:00:00+00:00'; do
-    historical=$(jq -c --arg time "$timestamp" '.db.time = .system.timestamp_utc = $time' <<< "$payload")
+    historical=$(jq -ce --arg time "$timestamp" '(.db.time, .system.timestamp_utc) = $time' <<< "$payload")
     _mqtt_pub() { [[ "$7" == "$historical" ]]; }
     mqtt_publish_prepared "$historical"
 done
