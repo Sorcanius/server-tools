@@ -26,6 +26,16 @@ Fachliche Projekte, Tools, Jobs und Services bleiben getrennt.
 - Branch Protection und Release-Tags erst beim offiziellen Release.
 - Altlastenbereinigung und fachliche Migration separat.
 
+## Offene Migration – DB-Vertrag V3
+
+- [ ] Bestehende Sender und gemeinsame MQTT-Projektion auf den neuen flachen
+  DB-Vertrag migrieren; komplexe Werte als JSON-Strings (SQL TEXT).
+- [ ] Node-RED, SQL-Typen, bestehende Daten, persistente Queues und
+  Versionskompatibilität prüfen; PV-Experiment in die allgemeine Lösung überführen.
+- [ ] Offline- und Integrationstests vor Übernahme einer V3-Implementierung
+  nach testing abschließen. Details und vollständige Aufgabenliste:
+  [DB-Vertrag V3](database-contract.md#todo--migration-bestehender-implementierungen-auf-v3).
+
 ## Grenzen
 - Checkout-Schutz ist kein atomarer Austausch des gesamten Baums.
 - Launcher und Helper werden einzeln atomar installiert; gemeinsamer
