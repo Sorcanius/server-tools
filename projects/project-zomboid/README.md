@@ -18,7 +18,7 @@ Zusammengehörige Verwaltungslogik für den Project-Zomboid-Server.
 
 Der Gameserver läuft weiterhin als steam. systemd betreibt Start/Stop/Restart und den Control-FIFO. server-tools orchestriert Updateprüfung und kontrollierte Aktionen.
 
-Jeder normale Serverstart führt zuerst SteamCMD app_update 380870 validate aus. Danach wird der aktuelle Online-Manifeststand unter /var/lib/server-tools/projects/project-zomboid/server-manifest gespeichert.
+Jeder normale Serverstart führt zuerst SteamCMD app_update 380870 validate aus. Danach wird die installierte GID aus dem SteamCMD-Appmanifest (InstalledDepots, konfiguriertes Depot) gelesen und mit der Online-GID verglichen. Nur bei Übereinstimmung wird unter /var/lib/server-tools/projects/project-zomboid/server-manifest ein JSON-Objekt mit gid und download als Strings atomar gespeichert (0600, steam). Die Downloadgröße ist der Onlinewert für die verifizierte installierte GID, kein lokal gemessener Download. Bei fehlender Übereinstimmung wird kein neuer Stand gespeichert und eine Warnung geloggt.
 
 Nach jedem SteamCMD-Update setzt der Starter mit jq den Java-Heap auf -Xms1g und -Xmx6g; alle übrigen JVM-Optionen bleiben erhalten. Die Werte stehen vorläufig im Starter. JSON-Fehler brechen den Start ab. jq gehört bereits zu den Framework-Grundpaketen. Der Starter bleibt root:steam 750 (bootstrap/apply-permissions.sh); die Spiel-JSON und ihr Verzeichnis müssen für steam beschreibbar sein. Bei status=203/EXEC zuerst Ausführungsrecht, Verzeichniszugriff und Mount-Optionen prüfen, dann systemctl reset-failed und kontrolliert starten. Keine pauschale Rechteöffnung. Live-Test der Heap-Anpassung steht aus.
 
@@ -28,7 +28,7 @@ Der Schedulerjob project-zomboid-update läuft standardmäßig stündlich um Min
 
 Geprüft werden:
 
-1. Dedicated-Server-Manifest.
+1. Dedicated-Server-Manifest: Update bei abweichender GID ODER Downloadgröße; die gespeicherte GID muss zur tatsächlich installierten GID passen.
 2. Workshop-Modstatus über checkModsNeedUpdate.
 3. gemeinsamer Restartpfad bei Server- und/oder Modupdate.
 
@@ -36,7 +36,7 @@ Für einen sicheren ersten Test ohne Countdown/Restart:
 
 sudo /opt/server-tools/projects/project-zomboid/update/check-update.sh --check-only
 
-Ein manuell gestoppter Dienst wird nicht automatisch gestartet.
+Ein manuell gestoppter Dienst wird nicht automatisch gestartet, auch nicht während des Countdowns. Check-only schreibt keinen Manifeststatus. Fehlende, alte numerische oder ungültige Statusdateien sowie ein vom installierten Manifest abweichender Status brechen die Updateprüfung ohne Restart ab. Zur Initialisierung ist ein kontrollierter Start über den neuen Starter erforderlich. Bei fehlender API-Übereinstimmung nach dem Start die Ursache prüfen; keine Onlinewerte manuell als installiert markieren.
 
 ## Test/Migration
 
@@ -54,4 +54,6 @@ Scheduler lokal aktivieren über /etc/server-tools/scheduler/scheduler-groups.co
 
 project-zomboid=enabled
 
-MQTT-Service `project-zomboid` verwendet ausschließlich Schema 2. Versionsnummern/Steam-Manifeste bleiben Strings; Update- und Fehlerdetails werden explizit in `db` übernommen.
+MQTT-Service `project-zomboid` verwendet ausschließlich Schema 2. Die bisherigen DB-Felder available_version/installed_version bleiben Downloadgrößen als Strings (Kompatibilität); available_gid/installed_gid stehen zusätzlich in details und in der Meldung. Keine Änderung des DB-Vertrags. Die Socket-Unit verweigert den Start bei einem Symlink oder einer vorhandenen Nicht-FIFO-Datei am Control-Pfad.
+
+Offline-Test: bash tests/project-zomboid-manifest.sh (synthetische Daten, kein SteamCMD, MQTT oder systemd).

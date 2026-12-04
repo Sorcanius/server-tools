@@ -13,28 +13,28 @@ esac
 source /opt/server-tools/projects/project-zomboid/lib/common.sh
 source /opt/server-tools/lib/mqtt.sh
 
-install -d -o root -g root -m 755 "$(dirname "$PZ_STATE_DIR")"
-if [[ ! -d "$PZ_STATE_DIR" ]]; then
-    install -d -o steam -g steam -m 750 "$PZ_STATE_DIR"
-fi
-
-online=$(pz_online_manifest 2>/dev/null || true)
-if [[ ! "$online" =~ ^[0-9]+$ ]]; then
-    err="Fehler bei der Abfrage der aktuellen ProjectZomboid-Version"
+manifest_error() {
+    local err="$1"
     echo "$err" >&2
-    mqtt_publish_event "error" "project-zomboid" "Upgrade-Prüfung fehlgeschlagen" 1 "$(jq -cn --arg error "$err" '{update_type:"server",error:$error}')"
+    mqtt_publish_event error project-zomboid "Upgrade-Prüfung fehlgeschlagen" 1 \
+        "$(jq -cn --arg error "$err" '{update_type:"server",error:$error}')" || true
     exit 1
-fi
+}
 
-state_file="$PZ_STATE_DIR/server-manifest"
-installed=$(/usr/sbin/runuser -u steam -- /usr/bin/timeout 5 /usr/bin/head -c 64 -- "$state_file" 2>/dev/null || true)
+online_manifest=$(pz_online_manifest 2>/dev/null) ||
+    manifest_error "Online-Manifest fehlt oder ist ungültig"
+installed_gid=$(pz_installed_manifest 2>/dev/null) ||
+    manifest_error "Installiertes Steam-Manifest fehlt oder ist ungültig"
+state_manifest=$(pz_read_manifest_state 2>/dev/null) ||
+    manifest_error "Manifeststatus fehlt oder ist ungültig; kontrollierter Serverstart erforderlich"
+decision=$(pz_manifest_status "$online_manifest" "$state_manifest" "$installed_gid") ||
+    manifest_error "Manifeststatus stimmt nicht mit installierter GID überein; kontrollierter Serverstart erforderlich"
+
+online_gid=$(jq -er '.gid' <<< "$online_manifest")
+online=$(jq -er '.download' <<< "$online_manifest")
+installed=$(jq -er '.download' <<< "$state_manifest")
 server_update=false
-if [[ "$installed" =~ ^[0-9]+$ ]]; then
-    [[ "$installed" == "$online" ]] || server_update=true
-else
-    /usr/sbin/runuser -u steam -- /usr/bin/bash -c 'umask 077; t=$(mktemp "$1/.server-manifest.XXXXXX") || exit 1; printf "%s\\n" "$2" > "$t" && mv -T -- "$t" "$1/server-manifest"' _ "$PZ_STATE_DIR" "$online"
-    installed=$online
-fi
+[[ "$decision" == update ]] && server_update=true
 
 service_active=false
 systemctl is-active --quiet "$PZ_SERVICE" && service_active=true
@@ -70,8 +70,8 @@ reasons=()
 [[ "$mod_update" == true ]] && reasons+=("Modupdate")
 
 if (( ${#reasons[@]} == 0 )); then
-    message="ProjectZomboid-Server ist up2date. Version: $online."
-    details=$(jq -cn --arg online "$online" --arg mod_check "$mod_check" --arg mod_result "$mod_result" '{available_version:$online,installed_version:$online,mod_check:$mod_check,mod_result:(if $mod_result=="" then null else $mod_result end)}')
+    message="ProjectZomboid-Server ist up2date. GID: $online_gid; Downloadgröße: $online Bytes."
+    details=$(jq -cn --arg online "$online" --arg installed "$installed" --arg online_gid "$online_gid" --arg installed_gid "$installed_gid" --arg mod_check "$mod_check" --arg mod_result "$mod_result" '{available_version:$online,installed_version:$installed,available_gid:$online_gid,installed_gid:$installed_gid,mod_check:$mod_check,mod_result:(if $mod_result=="" then null else $mod_result end)}')
     echo "$message"
     mqtt_publish_event "success" "project-zomboid" "$message" 0 "$details"
     if [[ "$mod_check" == unknown ]]; then
@@ -81,8 +81,8 @@ if (( ${#reasons[@]} == 0 )); then
 fi
 
 reason_text=$(IFS=', '; echo "${reasons[*]}")
-message="ProjectZomboid-Update erkannt ($reason_text). Onlineversion: $online. Installierte Version: $installed."
-details=$(jq -cn --arg online "$online" --arg installed "$installed" --arg reasons "$reason_text" --arg mod_check "$mod_check" '{available_version:$online,installed_version:$installed,reasons:$reasons,mod_check:$mod_check}')
+message="ProjectZomboid-Update erkannt ($reason_text). Online-GID: $online_gid; installierte GID: $installed_gid; Downloadgröße online/installiert: $online/$installed Bytes."
+details=$(jq -cn --arg online "$online" --arg installed "$installed" --arg online_gid "$online_gid" --arg installed_gid "$installed_gid" --arg reasons "$reason_text" --arg mod_check "$mod_check" '{available_version:$online,installed_version:$installed,available_gid:$online_gid,installed_gid:$installed_gid,reasons:$reasons,mod_check:$mod_check}')
 echo "$message"
 mqtt_publish_event "warning" "project-zomboid" "$message" 0 "$details"
 
@@ -101,5 +101,10 @@ fi
 
 pz_send_console 'servermsg "Attention: Serverupdate incoming"' || true
 pz_countdown_5m
-systemctl restart "$PZ_SERVICE"
+# A manual stop during the countdown must not start the service again.
+if ! systemctl is-active --quiet "$PZ_SERVICE"; then
+    mqtt_publish_event warning project-zomboid "Dienst während Countdown gestoppt; kein Restart" 0 "$details"
+    exit 0
+fi
+systemctl try-restart "$PZ_SERVICE"
 mqtt_publish_event success project-zomboid "Kontrollierter Restart wegen $reason_text ausgelöst" 0 "$details"

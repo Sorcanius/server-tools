@@ -2,6 +2,7 @@
 BindsTo=zomboid.service
 
 [Socket]
+ExecStartPre=/bin/sh -c 'if [ -L /mnt/steamcmd/pzserver2/zomboid.control ] || { [ -e /mnt/steamcmd/pzserver2/zomboid.control ] && [ ! -p /mnt/steamcmd/pzserver2/zomboid.control ]; }; then exit 1; fi'
 ListenFIFO=/mnt/steamcmd/pzserver2/zomboid.control
 FileDescriptorName=control
 RemoveOnStop=true

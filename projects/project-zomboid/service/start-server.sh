@@ -27,16 +27,14 @@ chmod --reference="$java_config" "$tmp_config"
 mv -f -- "$tmp_config" "$java_config"
 trap - EXIT
 
-if [[ -d "$PZ_STATE_DIR" && -w "$PZ_STATE_DIR" ]]; then
-    if manifest=$(pz_online_manifest 2>/dev/null) && [[ "$manifest" =~ ^[0-9]+$ ]]; then
-        tmp=$(mktemp "$PZ_STATE_DIR/.server-manifest.XXXXXX")
-        printf '%s\n' "$manifest" > "$tmp"
-        mv -f "$tmp" "$PZ_STATE_DIR/server-manifest"
-    else
-        echo "project-zomboid: warning: could not refresh online manifest state" >&2
-    fi
+# Persist a baseline only if the API describes the installed depot.
+# A stale API or a release during SteamCMD must not be recorded as installed.
+if online=$(pz_online_manifest 2>/dev/null) &&
+    installed_gid=$(pz_installed_manifest 2>/dev/null) &&
+    pz_store_manifest_state "$online" "$installed_gid"; then
+    echo "project-zomboid: installed manifest baseline recorded"
 else
-    echo "project-zomboid: warning: state directory not writable: $PZ_STATE_DIR" >&2
+    echo "project-zomboid: warning: manifest baseline could not be verified; automatic update check requires a valid baseline" >&2
 fi
 
 echo "Starting Project Zomboid Server..."
