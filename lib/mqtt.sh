@@ -139,6 +139,11 @@ _mqtt_db_filter='
           else
             ($event.details | with_entries(select(.key as $key | $mapping | has($key)) | .key = $mapping[.key])) as $specific
             | $event + {db:($common + $specific)}
+            # DEVELOPMENT EXPERIMENT: preserve the PV array through the receiver
+            # flattening step. Resolve wire type/version before promotion.
+            | if .service.name == "pv-forecast" and (.db.intervals | type) == "array"
+              then .db.intervals |= tojson
+              else . end
           end;
 '
 

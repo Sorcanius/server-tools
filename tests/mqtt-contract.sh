@@ -53,7 +53,11 @@ check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"serve
 check heartbeat heartbeat 0 '{"interval_seconds":600}' '.details.interval_seconds == 600 and .db.interval_s == 600'
 check heartbeat heartbeat 0 '{"interval_seconds":null}' '(.db | has("interval_s")) and .db.interval_s == null'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'
-check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '.db.intervals[0].energy_wh == 25 and .db.energy_wh == 25 and .db.complete_day == false and (.db | has("latitude") | not)'
+check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '(.db.intervals | type) == "string" and (.db.intervals | fromjson) == .details.intervals and .details.intervals[0].energy_wh == 25 and .db.energy_wh == 25 and .db.complete_day == false and (.db | has("latitude") | not)'
+# Temporary development wire-format experiment; review before testing promotion.
+check pv-forecast info 0 '{"intervals":[]}' '(.db.intervals | fromjson) == [] and .details.intervals == []'
+check pv-forecast info 0 '{"intervals":null}' '(.db | has("intervals")) and .db.intervals == null'
+check pv-forecast error 1 '{"error_code":"WEATHER_DATA_UNAVAILABLE"}' '(.db | has("intervals") | not) and .db.error_code == "WEATHER_DATA_UNAVAILABLE"'
 check server-tools-launcher error 1 '{"error_code":"CONFIG_INVALID_VALUE","config_parameter":"branch"}' '.db.error_code == "CONFIG_INVALID_VALUE" and .db.config_parameter == "branch"'
 check server-tools-launcher success 0 '{"error_code":"FRAMEWORK_RECOVERED","stage":"sync","recovered_error_code":"SYNC_FAILED"}' '.db.stage == "sync" and .db.recovered_error_code == "SYNC_FAILED"'
 check debian-update success 0 '{"updated":true}' '.db.updated == true'
