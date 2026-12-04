@@ -23,7 +23,9 @@ DEFAULTS = HERE / 'config.conf'
 LOCAL = Path('/etc/server-tools/jobs/pv-forecast/config.conf')
 UTC = timezone.utc
 FIELDS = ('global_tilted_irradiance', 'temperature_2m')
-MODEL = 'gti-noct-v1'
+MODEL = 'gti-noct-v2'
+MAX_FORECAST_DAYS = 14  # two days of UTC/API boundary padding
+FINE_HOURS = 48
 API = 'https://api.open-meteo.com/v1/forecast'
 
 
@@ -68,6 +70,16 @@ def decode(value, key):
         return json.loads(value, object_pairs_hook=no_duplicates)
     except (ValueError, RecursionError):
         fail(key, 'Valid JSON without duplicate keys')
+
+
+def forecast_intervals(value):
+    stages = decode(value, 'forecast_intervals')
+    if not isinstance(stages, list) or not 1 <= len(stages) <= MAX_FORECAST_DAYS:
+        fail('forecast_intervals', f'JSON array of 1 to {MAX_FORECAST_DAYS} daily intervals')
+    if any(type(s) is not int or s < 300 or s > 86400 or 86400 % s
+           for s in stages):
+        fail('forecast_intervals', 'Integer seconds 300..86400 dividing 86400')
+    return stages
 
 
 def settings(values):
@@ -115,8 +127,7 @@ def settings(values):
     if values['temperature_correction'] not in ('true','false'):
         fail('temperature_correction', 'true or false')
     return dict(latitude=latitude, longitude=longitude, zone=zone, panels=out,
-                limits=limits, days=integer(values['forecast_days'],'forecast_days',1,7),
-                short=integer(values['short_hours'],'short_hours',1,48),
+                limits=limits, intervals=forecast_intervals(values['forecast_intervals']),
                 timeout=integer(values['http_timeout_seconds'],'http_timeout_seconds',1,30),
                 attempts=integer(values['http_attempts'],'http_attempts',1,3),
                 temperature=values['temperature_correction']=='true')
@@ -141,12 +152,21 @@ def sync():
     return shared.sync(DEFAULTS, LOCAL, gid)
 
 
-def fetch(c, orientation):
+def weather_args(c, orientation):
     tilt, az = orientation
     args = dict(latitude=c['latitude'], longitude=c['longitude'], tilt=tilt,
                 azimuth=az-180, timezone='GMT', timeformat='unixtime',
-                hourly=','.join(FIELDS), minutely_15=','.join(FIELDS),
-                forecast_days=c['days']+2, forecast_minutely_15=4*c['short']+8)
+                hourly=','.join(FIELDS), forecast_days=len(c['intervals'])+2,
+                past_days=1)
+    # Only the first three local dates can intersect the next 48 hours.
+    if any(s < 3600 for s in c['intervals'][:3]):
+        args.update(minutely_15=','.join(FIELDS),
+                    forecast_minutely_15=4*FINE_HOURS+8, past_minutely_15=4)
+    return args
+
+
+def fetch(c, orientation):
+    args = weather_args(c, orientation)
     url = API+'?'+urlencode(args)
     for attempt in range(c['attempts']):
         try:
@@ -155,8 +175,10 @@ def fetch(c, orientation):
             if len(raw) > 2*1024*1024:
                 raise ValueError()
             data = json.loads(raw)
-            return {step: read_series(data[key], step) for key, step in
-                    (('hourly',3600),('minutely_15',900))}
+            sources = [('hourly',3600)]
+            if 'minutely_15' in args:
+                sources.append(('minutely_15',900))
+            return {step: read_series(data[key], step) for key, step in sources}
         except (OSError, ValueError, KeyError, TypeError, ForecastError):
             if attempt+1 < c['attempts']:
                 time.sleep(2**attempt)
@@ -210,39 +232,49 @@ def day_start(day,zone):
     return int(datetime.combine(day,datetime.min.time(),zone).timestamp())
 
 
-def forecast(c, series, now, forecast_id):
-    """Emit daily chunks with no coordinates, orientations or panel identifiers."""
-    start = math.ceil(now/900)*900
-    switch = math.floor((start+c['short']*3600)/3600)*3600
-    today = datetime.fromtimestamp(now,c['zone']).date()
-    end = day_start(today+timedelta(days=c['days']),c['zone'])
-    if start >= end:
-        raise ForecastError('FORECAST_WINDOW_EMPTY')
-    by_day = defaultdict(list)
+def interval_energy(c, series, start, end, output_step, fine_end, cache):
+    """Integrate modeled DC power over overlapping source intervals in Wh."""
     t = start
+    energy = 0.0
     while t < end:
-        # Keep the transition aligned to a full UTC hour. If start is after
-        # switch (e.g. short window), wait until the next hour on 15-min data.
-        step = 900 if t < switch or t%3600 else 3600
-        try:
-            watts = power(c,{orientation: data[step][t] for orientation,data in series.items()})
-        except KeyError:
-            raise ForecastError('WEATHER_DATA_INCOMPLETE') from None
-        # Split an interval at local midnight, including fractional offsets.
-        stop = min(t+step,end)
-        part=t
-        while part<stop:
-            day=datetime.fromtimestamp(part,c['zone']).date()
-            boundary=day_start(day+timedelta(days=1),c['zone'])
-            part_end=min(stop,boundary)
-            if part_end<=part:
-                raise ForecastError('FORECAST_WINDOW_INVALID')
-            duration=part_end-part
-            by_day[day].append(dict(start_utc=iso(part),end_utc=iso(part_end),
-                 duration_seconds=duration,power_w=round(watts,2),
-                 energy_wh=round(watts*duration/3600,3)))
-            part=part_end
-        t+=step
+        fine = output_step < 3600 and t < fine_end
+        step = 900 if fine else 3600
+        source_start = t // step * step
+        stop = min(end, source_start + step, fine_end if fine else end)
+        key = (step, source_start)
+        if key not in cache:
+            try:
+                cache[key] = power(c, {orientation: data[step][source_start]
+                                      for orientation, data in series.items()})
+            except KeyError:
+                raise ForecastError('WEATHER_DATA_INCOMPLETE') from None
+        energy += cache[key] * (stop - t) / 3600
+        t = stop
+    return energy
+
+
+def forecast(c, series, now, forecast_id):
+    """One resolution per local date; exclude already started output slots."""
+    today = datetime.fromtimestamp(now,c['zone']).date()
+    fine_end = math.floor(now / 900) * 900 + FINE_HOURS * 3600
+    by_day = defaultdict(list)
+    cache = {}
+    for offset, step in enumerate(c['intervals']):
+        day = today + timedelta(days=offset)
+        start = day_start(day,c['zone'])
+        end = day_start(day+timedelta(days=1),c['zone'])
+        # Real elapsed seconds from local midnight, including DST days.
+        t = start + max(0, math.ceil((now-start)/step)) * step
+        while t < end:
+            stop = min(t+step,end)
+            duration = stop-t
+            energy = interval_energy(c,series,t,stop,step,fine_end,cache)
+            by_day[day].append(dict(start_utc=iso(t),end_utc=iso(stop),
+                 duration_seconds=duration,power_w=round(energy*3600/duration,2),
+                 energy_wh=round(energy,3)))
+            t=stop
+    if not by_day:
+        raise ForecastError('FORECAST_WINDOW_EMPTY')
     result=[]
     for day,intervals in sorted(by_day.items()):
         peak=max(intervals,key=lambda x:x['power_w'])

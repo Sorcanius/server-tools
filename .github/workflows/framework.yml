@@ -21,6 +21,8 @@ jobs:
           python3 -B tests/scheduler-config.py
       - name: Legacy inventory
         run: python3 -B tests/legacy-check.py
+      - name: PV forecast
+        run: python3 -B tests/pv-forecast.py
       - name: MQTT contract
         run: bash tests/mqtt-contract.sh
       - name: Framework incident reporting

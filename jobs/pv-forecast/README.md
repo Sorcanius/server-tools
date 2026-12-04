@@ -19,6 +19,17 @@ mppt_limits). mppt_limits is a JSON object mapping arbitrary local input IDs
 to DC input ceilings in watts. Multiple identical panels can be listed.
 Limit: 256 panels, 16 distinct orientations. No sample personal profile.
 
+forecast_intervals is a single-line JSON array, one interval length in
+seconds per local calendar date, starting today. Default:
+[3600,3600,3600,3600,3600,3600,3600,3600,3600,3600] (ten dates).
+Example: [300,600,900,1800,3600,7200] (six dates).
+Use 1..14 entries; each must be an integer in 300..86400 dividing 86400.
+The 14-day cap leaves two days of padding within the provider's 16-day
+forecast limit for UTC boundaries and preceding-interval radiation labels.
+The old forecast_days and short_hours settings are deprecated by normal
+configuration reconciliation; re-express any intended local override
+in forecast_intervals. No automatic conversion is attempted.
+
 ## Model
 
 GTI from Open-Meteo per orientation, with a simple NOCT cell-temperature
@@ -29,10 +40,20 @@ per-panel output are not implemented in this first version. Use static losses
 only as a provisional estimate. Provider may interpolate quarter-hour data.
 Weather radiation represents the preceding interval; timestamps are converted
 to explicit UTC start/end. Past and partially elapsed intervals are excluded.
-Seven local calendar dates including today by default; first date may be partial.
-15-minute slots up to approximately 48 hours, then hourly. Midnight splitting
-supports fractional timezone offsets and DST. Peak is the highest interval mean,
-not instantaneous power. Daily energy is remaining energy for a partial day.
+Ten local calendar dates including today by default. Each date starts its
+own output grid at local midnight and uses its configured interval length;
+already started slots are omitted. If no future slot remains today, no chunk
+for today is emitted. DST days contain 23 or 25 hours in typical DST zones;
+a final slot may be shortened at midnight. Sub-hour output uses quarter-hour
+weather data within the first approximately 48 hours and hourly data later.
+The source resolution is independent of the output resolution: shorter
+output slots apportion the source interval's modeled mean power, not new
+weather predictions. Longer slots integrate modeled source power by elapsed
+seconds; power_w is the resulting interval mean. Hourly or coarser output
+uses hourly weather data. Energy is conserved by overlap weighting before
+rounding (Wh to 3 decimals per slot). Model version gti-noct-v2 identifies
+this change. Peak is the highest output interval mean, not instantaneous power.
+Daily energy is remaining energy for a partial day.
 
 ## MQTT / DB
 
