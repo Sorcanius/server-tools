@@ -11,7 +11,8 @@ Der zentrale Regelkatalog rules.conf enthält bekannte alte Pfade, Ersatzbedingu
 
 - Für Jobs zählt die effektive Konfiguration des vorhandenen Scheduler-Readers (Gruppe UND Job, inklusive lokaler Overrides), außerdem vorhandenes Ersatzskript sowie Launcher/Cron. Nicht der Git-Branch. Ein erfolgreicher Ersatzjob-Lauf wird dadurch noch nicht nachgewiesen.
 - Für Zomboid werden der laufende Service mit dem neuen ExecStart und der aktive Socket geprüft; für Updatecheck bzw. Statusdatei zusätzlich der Ersatzjob bzw. gültige JSON-Manifeststatus.
-- send2mqtt.sh ist grundsätzlich manuell zu prüfen, solange externe Verbraucher nicht sicher ausgeschlossen werden können. Eine aktivierte base-Gruppe allein beweist das nicht.
+- mountcheck.sh wird dem Job mount-check zugeordnet. mountcheck.inf ist nur bei aktivem Ersatzjob und vollständiger Abdeckung der alten Mountpoints durch die aktuelle findmnt-Prüfliste ein Bereinigungskandidat. Fehlende Ziele werden gezählt, unklare oder nicht lesbare Listen ergeben UNKNOWN. Keine Mountoperationen.
+- send2mqtt.sh wird erst zum Bereinigungskandidaten, wenn die bekannten Altverbraucher (DebUpdate, Mountcheck, Zomboid-Starter/Update) entfernt sind, die Basis-Ersatzjobs debian-update und mount-check aktiv sind, kein Factorio-Hinweis vorliegt und die Referenzsuche keine verbleibenden Referenzen/Lesefehler liefert. Factorio-Hostname oder Factorio-Service ergeben KEEP; nicht eindeutig abfragbare Units UNKNOWN. Die Factorio-Migration und exakten alten Pfade sind noch offen; unbekannte Verbraucher außerhalb des Suchumfangs bleiben möglich. Der Status ist keine Löschfreigabe.
 
 ## Referenzen
 

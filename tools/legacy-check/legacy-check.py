@@ -47,7 +47,7 @@ def rules_from(path):
         if (not target.startswith("/") or str(Path(target)) != target
                 or ".." in Path(target).parts or target in seen
                 or not replacement or
-                not (kind in {"manual", "zomboid", "zomboid-job", "zomboid-state"}
+                not (kind in {"manual", "mqtt-helper", "mount-config", "zomboid", "zomboid-job", "zomboid-state"}
                      or re.fullmatch(r"job:[a-z0-9-]+", kind))):
             raise ValueError(f"Ungueltige Regel in Zeile {number}")
         seen.add(target)
@@ -131,7 +131,57 @@ def runtime_context():
     return jobs, launcher, service_ready, manifest_ready
 
 
-def replacement_state(kind, context, root=Path("/")):
+def mount_config_state(root):
+    """Compare old literal targets to the exact target list used by the new job."""
+    legacy = root / "opt/mountcheck.inf"
+    fstab = root / "etc/fstab"
+    try:
+        # Never follow an unexpected legacy symlink or read a special file.
+        fd = os.open(legacy, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None, "Alte Mountliste ist keine regulaere Datei"
+            raw = stream.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES or b"\x00" in raw:
+            return None, "Alte Mountliste nicht eindeutig lesbar"
+        lines = raw.decode("utf-8").splitlines()
+        targets = {line for line in lines if line and not line.lstrip().startswith("#")}
+        if any(not target.startswith("/") or target != target.strip() for target in targets):
+            return None, "Alte Mountliste enthaelt unklare Pfade"
+        if not fstab.is_file():
+            return None, "fstab fehlt oder ist nicht lesbar"
+        rc, output = run_read("/usr/bin/findmnt", "--fstab", "--tab-file",
+                              str(fstab), "--noheadings", "--raw", "--output", "TARGET")
+        if rc != 0:
+            # Empty/comment-only fstab is the one explicitly accepted empty result.
+            if rc != 1 or output.strip() or any(
+                    line.strip() and not line.lstrip().startswith("#")
+                    for line in fstab.read_text(encoding="utf-8").splitlines()):
+                return None, "fstab-Ziele nicht eindeutig ermittelbar"
+        current = {line for line in output.splitlines() if line not in {"", "/", "none"}}
+        missing = targets - current
+        if missing:
+            return False, f"{len(missing)} von {len(targets)} alten Mountpoints fehlen in neuer Pruefliste"
+        return True, f"Alle {len(targets)} alten Mountpoints in neuer Pruefliste vorhanden"
+    except (OSError, UnicodeError):
+        return None, "Alte Mountliste oder fstab nicht eindeutig lesbar"
+
+
+def factorio_presence():
+    """Only detect known host/unit indicators; unknown script paths remain out of scope."""
+    if "factorio" in os.uname().nodename.lower():
+        return True
+    rc1, files = run_read("systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager")
+    rc2, units = run_read("systemctl", "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain")
+    if any("factorio" in line.split()[0].lower()
+           for line in (files + "\n" + units).splitlines() if line.split()):
+        return True
+    if rc1 != 0 or rc2 != 0:
+        return None
+    return False
+
+
+def replacement_state(kind, context, root=Path("/"), factorio=None):
     jobs, launcher, service, manifest = context
 
     def job_state(job):
@@ -148,6 +198,31 @@ def replacement_state(kind, context, root=Path("/")):
 
     if kind == "manual":
         return None, "Externe MQTT-Verbraucher muessen manuell geprueft werden"
+    if kind == "mount-config":
+        ready, reason = job_state("mount-check")
+        if ready is not True:
+            return ready, reason
+        return mount_config_state(root)
+    if kind == "mqtt-helper":
+        # Known consumers must be removed first; the reference scan also
+        # catches literal references from other scripts and units.
+        consumers = ("/opt/DebUpdate.h", "/opt/mountcheck.sh",
+                     "/mnt/steamcmd/zomboidserver.h",
+                     "/mnt/steamcmd/zomboid_autoupdate.sh",
+                     "/mnt/steamcmd/zomboidserver.h.old")
+        remaining = [path for path in consumers
+                     if os.path.lexists(root / path.lstrip("/"))]
+        if remaining:
+            return False, "Bekannte Altverbraucher noch vorhanden: " + ", ".join(remaining)
+        if factorio is True:
+            return False, "Factorio erkannt; Migration noch offen"
+        if factorio is None:
+            return None, "Factorio-Status nicht eindeutig"
+        for job in ("debian-update", "mount-check"):
+            ready, reason = job_state(job)
+            if ready is not True:
+                return ready, f"{job}: {reason}"
+        return True, "Bekannte Altverbraucher entfernt; Ersatzjobs aktiv; kein Factorio-Hinweis"
     if kind.startswith("job:"):
         return job_state(kind[4:])
     if service is not True:
@@ -291,6 +366,7 @@ def main():
         print(f"legacy-check: Regelkatalog nicht lesbar/ungueltig: {type(exc).__name__}", file=sys.stderr)
         return 2
     context = runtime_context()
+    factorio = factorio_presence() if os.path.lexists("/opt/send2mqtt.sh") or args.all else None
     refs, problems, scanned = locate_references(rules)
     counts = Counter()
     found_files = 0
@@ -301,7 +377,10 @@ def main():
     for target, kind, replacement in rules:
         exists = os.path.lexists(target)
         found_files += exists
-        ready, reason = replacement_state(kind, context)
+        ready, reason = replacement_state(kind, context, factorio=factorio) if exists else (None, "Altdatei nicht vorhanden")
+        # For a dangling active cron entry still evaluate the replacement.
+        if not exists and kind.startswith("job:"):
+            ready, reason = replacement_state(kind, context, factorio=factorio)
         status = classify(exists, ready, refs[target], bool(problems))
         counts[status] += 1
         if status == "NOT_FOUND" and not refs[target] and not args.all:

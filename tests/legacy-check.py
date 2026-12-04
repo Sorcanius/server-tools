@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import sys
 
 sys.dont_write_bytecode = True
@@ -26,7 +27,7 @@ class LegacyTests(unittest.TestCase):
         return p
 
     def test_rules_and_group_override(self):
-        self.assertEqual(len(self.rules), 10)
+        self.assertEqual(len(self.rules), 12)
         data = {"groups": {"base": "enabled"}, "jobs": {"debian-update.enabled": "false"}}
         jobs = legacy.configured_jobs(data, "debian-update|base|0 4 * * *|0|0|root|/opt/server-tools/jobs/debian-update/run.sh\n")
         self.assertFalse(legacy.replacement_state("job:debian-update", (jobs, True, None, None), self.root)[0])
@@ -66,6 +67,56 @@ class LegacyTests(unittest.TestCase):
         self.assertEqual(legacy.classify(False, True, [], False), "NOT_FOUND")
         self.assertEqual(legacy.classify(False, False, [("/etc/crontab", 1, "CRON_ACTIVE")], False), "IN_USE")
         self.assertFalse(legacy.replacement_state("zomboid-state", (None, True, True, False), self.root)[0])
+
+    def test_mount_config(self):
+        jobs = {"mount-check": (True, "/opt/server-tools/jobs/mount-check/run.sh")}
+        self.write(jobs["mount-check"][1], "#!/bin/sh\n")
+        self.write("/etc/fstab", "src /mnt/storage ext4 defaults 0 0\n")
+        legacy_file = self.write("/opt/mountcheck.inf", "# old list\n/mnt/storage\n/mnt/fileshare\n")
+        ctx = (jobs, True, None, None)
+        with patch.object(legacy, "run_read", return_value=(0, "/mnt/storage\n/mnt/fileshare\n")):
+            self.assertTrue(legacy.replacement_state("mount-config", ctx, self.root)[0])
+        with patch.object(legacy, "run_read", return_value=(0, "/mnt/storage\n")):
+            ready, reason = legacy.replacement_state("mount-config", ctx, self.root)
+            self.assertFalse(ready)
+            self.assertIn("1 von 2", reason)
+        with patch.object(legacy, "run_read", return_value=(1, "")):
+            self.assertIsNone(legacy.replacement_state("mount-config", ctx, self.root)[0])
+        self.assertFalse(legacy.replacement_state("mount-config", (jobs, False, None, None), self.root)[0])
+        legacy_file.unlink()
+        legacy_file.symlink_to("/etc/fstab")
+        self.assertIsNone(legacy.replacement_state("mount-config", ctx, self.root)[0])
+
+    def test_mqtt_helper(self):
+        jobs = {name: (True, f"/opt/server-tools/jobs/{name}/run.sh")
+                for name in ("debian-update", "mount-check")}
+        for _, script in jobs.values():
+            self.write(script, "#!/bin/sh\n")
+        ctx = (jobs, True, None, None)
+        self.assertTrue(legacy.replacement_state("mqtt-helper", ctx, self.root, factorio=False)[0])
+        self.assertFalse(legacy.replacement_state("mqtt-helper", ctx, self.root, factorio=True)[0])
+        self.assertIsNone(legacy.replacement_state("mqtt-helper", ctx, self.root, factorio=None)[0])
+        old = self.write("/opt/mountcheck.sh", "SENDER=/opt/send2mqtt.sh\n")
+        self.assertFalse(legacy.replacement_state("mqtt-helper", ctx, self.root, factorio=False)[0])
+        refs, problems, _ = legacy.locate_references(self.rules, self.root)
+        self.assertFalse(problems)
+        self.assertEqual(legacy.classify(True, False, refs["/opt/send2mqtt.sh"], False), "IN_USE")
+        old.unlink()
+        self.assertTrue(legacy.replacement_state("mqtt-helper", ctx, self.root, factorio=False)[0])
+        jobs["mount-check"] = (False, jobs["mount-check"][1])
+        self.assertFalse(legacy.replacement_state("mqtt-helper", ctx, self.root, factorio=False)[0])
+
+    def test_factorio_indicators(self):
+        with patch.object(legacy.os, "uname") as uname, patch.object(legacy, "run_read") as read:
+            uname.return_value.nodename = "53-Factorio"
+            self.assertTrue(legacy.factorio_presence())
+            uname.return_value.nodename = "normal"
+            read.side_effect = [(0, "factorio.service enabled\n"), (0, "")]
+            self.assertTrue(legacy.factorio_presence())
+            read.side_effect = [(0, "other.service enabled\n"), (0, "")]
+            self.assertFalse(legacy.factorio_presence())
+            read.side_effect = [(1, ""), (0, "")]
+            self.assertIsNone(legacy.factorio_presence())
 
     def test_limit_and_symlink(self):
         self.write("/opt/a.sh", "x" * (legacy.MAX_BYTES + 1))
