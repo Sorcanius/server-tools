@@ -57,6 +57,8 @@ root_exec=(
     "$repo/projects/project-zomboid/tools/install-systemd.sh"
     "$repo/projects/project-zomboid/tools/shutdown.sh"
     "$repo/tools/pi-usb-disk-check/pi-usb-disk-check.sh"
+    "$repo/tools/legacy-check/legacy-check.sh"
+    "$repo/tools/legacy-check/legacy-check.py"
 )
 for path in "${root_exec[@]}"; do set_root_file 755 "$path"; done
 
@@ -67,6 +69,7 @@ root_read=(
     "$repo/config/sync.conf"
     "$repo/config/logrotate.conf"
     "$repo/lib/framework-events.sh"
+    "$repo/tools/legacy-check/rules.conf"
     "$repo/projects/project-zomboid/systemd/zomboid.service"
     "$repo/projects/project-zomboid/systemd/zomboid.socket"
 )

@@ -19,6 +19,8 @@ jobs:
           sudo python3 -B tests/config.py
           python3 -B tests/launcher-branch.py
           python3 -B tests/scheduler-config.py
+      - name: Legacy inventory
+        run: python3 -B tests/legacy-check.py
       - name: MQTT contract
         run: bash tests/mqtt-contract.sh
       - name: Framework incident reporting

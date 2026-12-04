@@ -1,0 +1,33 @@
+# legacy-check
+
+Manuelles, rein lesendes Inventur-Tool für bekannte Altlasten nach der Migration auf server-tools.
+
+    sudo bash /opt/server-tools/tools/legacy-check/legacy-check.sh
+    sudo bash /opt/server-tools/tools/legacy-check/legacy-check.sh --all
+
+Der zentrale Regelkatalog rules.conf enthält bekannte alte Pfade, Ersatzbedingung und Ersatzbeschreibung. Kein Shellcode. Neue Regeln können im Repository ergänzt werden. Es gibt keinen Löschmodus, keine automatischen Schedulerjobs, kein MQTT, keinen DB-Zugriff, keine temporären Dateien oder Logs. Die Ausgabe erfolgt auf stdout; Root ist wegen der geschützten Cron- und Scheduler-Konfiguration erforderlich. Python 3 wird bereits vom Framework benötigt.
+
+## Ersatzstatus
+
+- Für Jobs zählt die effektive Konfiguration des vorhandenen Scheduler-Readers (Gruppe UND Job, inklusive lokaler Overrides), außerdem vorhandenes Ersatzskript sowie Launcher/Cron. Nicht der Git-Branch. Ein erfolgreicher Ersatzjob-Lauf wird dadurch noch nicht nachgewiesen.
+- Für Zomboid werden der laufende Service mit dem neuen ExecStart und der aktive Socket geprüft; für Updatecheck bzw. Statusdatei zusätzlich der Ersatzjob bzw. gültige JSON-Manifeststatus.
+- send2mqtt.sh ist grundsätzlich manuell zu prüfen, solange externe Verbraucher nicht sicher ausgeschlossen werden können. Eine aktivierte base-Gruppe allein beweist das nicht.
+
+## Referenzen
+
+Durchsucht werden /etc/crontab, /etc/anacrontab, /etc/rc.local, Cron-Verzeichnisse und Benutzer-Crontabs, systemd-Unit-Verzeichnisse, Skript-/Textdateien unter /opt, /root, /usr/local/bin, /usr/local/sbin und /mnt/steamcmd. Ausgegeben werden nur Fundort, Zeile und Referenztyp, nie komplette Skript- oder Cronzeilen (mögliche Zugangsdaten).
+
+Suchumfang ist bewusst begrenzt: kein Dateisystem-Vollscan, keine dynamisch zusammengesetzten Pfade, keine Prozess-/Container-/Remote-Abhängigkeiten; versteckte Verzeichnisse, bekannte Daten-, Backup-, Credential- und Checkout-Verzeichnisse sowie der Gameserver-Datenbaum werden ausgelassen. Symlinks werden nicht rekursiv verfolgt; bekannte Zielnamen in Symlinks werden gemeldet. Maximal 1 MiB pro Datei und 20.000 untersuchte Dateien, keine Binärdaten. Lesefehler und Suchlimits werden gemeldet und verhindern OBSOLETE. Lexikalische Treffer (auch gleiche Dateinamen an anderer Stelle) sind Hinweise, keine Ausführungsbeweise. Kommentierte Cronzeilen und deaktivierte cron.d-Dateinamen werden separat gekennzeichnet. Bei Systemd-Referenzen wird konservativ IN_USE verwendet, auch bei inaktiven Units.
+
+## Status
+
+- OBSOLETE: Ersatz aktiv konfiguriert, Datei vorhanden, keine bekannte aktive Referenz im Suchumfang.
+- DUPLICATE: Ersatz aktiv konfiguriert und alter nicht auskommentierter Cron-Eintrag gefunden (mögliche doppelte Ausführung).
+- IN_USE: Referenz gefunden; manuell prüfen, auch wenn Zieldatei fehlt.
+- KEEP: Ersatz noch nicht aktiv/vorhanden.
+- UNKNOWN: Ersatz oder Suche nicht eindeutig.
+- NOT_FOUND: Datei nicht vorhanden; kommentierte Referenzen können trotzdem angezeigt werden.
+
+Kein Status ist eine Löschfreigabe. --all zeigt auch nicht vorhandene Einträge ohne Referenzen. Exit 0: Inventur abgeschlossen (auch bei Funden); 1: unvollständige Suche oder ungültige Scheduler-Konfiguration; 2: Aufruf-/Regelfehler.
+
+Offline-Test: python3 -B tests/legacy-check.py (synthetische Dateien, keine produktiven Systemzugriffe).
