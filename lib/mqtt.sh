@@ -7,6 +7,15 @@ fi
 
 # Resolve the checkout from this library, not the caller's working directory.
 _mqtt_repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || _mqtt_repo=
+source "$_mqtt_repo/lib/device-id.sh"
+
+_mqtt_device_id() {
+    if (( EUID == 0 )); then
+        _device_id_read /etc/server-tools/device-id
+    else
+        _device_id_read /var/lib/server-tools/public/device-id
+    fi
+}
 # Installed non-root senders cannot read .git (by design).
 # Read the actual checked-out branch from root-published metadata, never
 # the requested branch or a guessed default from sync.conf.
@@ -123,14 +132,25 @@ _mqtt_db_filter='
         then .
         else error("INVALID_EVENT_TIME: db.time must equal a valid UTC creation timestamp")
         end;
-    def project_db:
+    def valid_device_id:
+        if type == "string" then test("\\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\z") else false end;
+    def require_v3:
+        if (.db | has("device_id")) and (.system | has("device_id")) and
+           (.db.device_id == .system.device_id) and
+           ((.db.device_id | valid_device_id) or
+            (.db.device_id == null and .service.name == "server-tools-launcher")) and
+           all(.db[]; type != "array" and type != "object")
+        then .
+        else error("INVALID_DB_V3: missing or invalid device_id or non-scalar DB field") end;
+    def project_db($version):
         . as $event
-        | {db_version:2,event_id:.event_id,time:.system.timestamp_utc,
+        | ({db_version:$version,event_id:.event_id,time:.system.timestamp_utc,
            hostname:.system.hostname,fqdn:.system.fqdn,username:.system.user,
            ip:.system.ip,mac:.system.mac,os:.system.os,kernel:.system.kernel,
            arch:.system.arch,git_branch:.system.git_branch,
            timezone_offset:.system.timezone_offset,
-           category:.details.category,message:.details.message,exit_code:.details.exit_code} as $common
+           category:.details.category,message:.details.message,exit_code:.details.exit_code}
+           + (if $version == 3 then {device_id:.system.device_id} else {} end)) as $common
         | db_fields(.service.name) as $mapping
         | ($mapping | to_entries | map(.value)) as $columns
         | if (($columns | unique | length) != ($columns | length)
@@ -139,9 +159,11 @@ _mqtt_db_filter='
           else
             ($event.details | with_entries(select(.key as $key | $mapping | has($key)) | .key = $mapping[.key])) as $specific
             | $event + {db:($common + $specific)}
-            # DEVELOPMENT EXPERIMENT: preserve the PV array through the receiver
-            # flattening step. Resolve wire type/version before promotion.
-            | if .service.name == "pv-forecast" and (.db.intervals | type) == "array"
+            # V3: serialize every explicitly allowed complex value exactly once.
+            # Preserve the old V2 projection for replay of V1 envelopes.
+            | if $version == 3 then
+                .db |= map_values(if type == "array" or type == "object" then tojson else . end)
+              elif .service.name == "pv-forecast" and (.db.intervals | type) == "array"
               then .db.intervals |= tojson
               else . end
           end;
@@ -150,7 +172,7 @@ _mqtt_db_filter='
 # Adding a field to details alone does not add a database column.
 mqtt_build_event() {
     local category=$1 service=$2 message=$3 exit_code=$4
-    local details_json=$5 system_json ts_utc ts_local event_id hostname_short git_branch
+    local details_json=$5 system_json ts_utc ts_local event_id hostname_short git_branch device_id
     case "$category" in critical|error|warning|success|heartbeat|info|unknown|debug) ;; *) return 1 ;; esac
     [[ "$service" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || return 1
     [[ "$exit_code" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
@@ -163,20 +185,29 @@ mqtt_build_event() {
         hostname_short=$(jq -er '.hostname' <<< "$system_json") || return 1
     fi
     git_branch=$(_mqtt_git_branch) || git_branch=""
+    # Framework diagnostics can occur before initialization or on ID failure.
+    # All normal newly created events require a valid installation identity.
+    if ! device_id=$(_mqtt_device_id); then
+        if [[ "$service" != server-tools-launcher ]]; then
+            echo "server-tools mqtt: DEVICE_ID_UNAVAILABLE" >&2
+            return 1
+        fi
+        device_id=""
+    fi
     ts_utc=$(date -u --iso-8601=seconds) || return 1
     ts_local=$(date --iso-8601=seconds)
     event_id="${hostname_short}-$(date +%s%N)-${BASHPID}-$RANDOM"
     jq -cen --argjson details "$details_json" --argjson system "$system_json" \
-        --arg event_id "$event_id" --arg git_branch "$git_branch" --arg timestamp_utc "$ts_utc" \
+        --arg event_id "$event_id" --arg git_branch "$git_branch" --arg device_id "$device_id" --arg timestamp_utc "$ts_utc" \
         --arg timestamp_local "$ts_local" --arg timezone_offset "$(date +%:z)" \
         --arg service "$service" --arg category "$category" --arg message "$message" \
         --argjson exit_code "$exit_code" "$_mqtt_db_filter"'
         if ($details | type) != "object" then error("details must be an object") else
         {schema_version:2,event_id:$event_id,
-         system:($system + {git_branch:(if $git_branch=="" then null else $git_branch end),timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
+         system:($system + {device_id:(if $device_id=="" then null else $device_id end),git_branch:(if $git_branch=="" then null else $git_branch end),timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
          service:{name:$service},
          details:($details + {category:$category,message:$message,exit_code:$exit_code})}
-        | project_db | require_event_time end'
+        | project_db(3) | require_event_time | require_v3 end'
 }
 
 # Stable component names are independent of their repository directory.
@@ -200,13 +231,15 @@ mqtt_publish_prepared() {
         select(all(.[]; type == "string" and length > 0)) | @tsv' <<< "$payload") || return 1
     IFS=$'\t' read -r service category fqdn <<< "$parts" || return 1
     topic=$(mqtt_topic "$service" "$category" "$fqdn") || return 1
-    db_version=$(jq -er 'if .db.db_version == 2 then 2 elif .db.db_schema_version == 1 then 1 else error("unsupported DB version") end' <<< "$payload") || return 1
+    db_version=$(jq -er 'if .db.db_version == 3 then 3 elif .db.db_version == 2 then 2 elif .db.db_schema_version == 1 then 1 else error("unsupported DB version") end' <<< "$payload") || return 1
     # Migrate old queued events from the original envelope, not from current
     # host state; preserve original ID, timestamps and any unknown metadata.
     if [[ "$db_version" == 1 ]]; then
-        payload=$(jq -ce "$_mqtt_db_filter"'project_db | require_event_time' <<< "$payload") || return 1
+        payload=$(jq -ce "$_mqtt_db_filter"'project_db(2) | require_event_time' <<< "$payload") || return 1
+    elif [[ "$db_version" == 3 ]]; then
+        jq -e "$_mqtt_db_filter"'require_event_time | require_v3 | true' <<< "$payload" >/dev/null || return 1
     else
-        # Reject malformed prepared events without changing their timestamp.
+        # Reject malformed prepared V2 events without changing their timestamp.
         jq -e "$_mqtt_db_filter"'require_event_time | true' <<< "$payload" >/dev/null || return 1
     fi
     _mqtt_pub "$MQTT_HOST" "$MQTT_PORT" "$MQTT_USER" "$MQTT_PASSWORD" 1 "$topic" "$payload"
