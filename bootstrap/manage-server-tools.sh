@@ -295,15 +295,31 @@ uninstall_framework(){
  ) 9>/run/server-tools/locks/launcher.lock 8<>/run/server-tools/locks/repository.lock
  echo "Framework removed; local data preserved"
 }
+regenerate_device_id(){
+ require_root
+ [[ "${1:-}" == --apply ]] || die "Use regenerate-device-id --apply on an isolated clone; stop all MQTT senders first"
+ check_local
+ install -d -o root -g root -m 700 /run/server-tools/locks
+ (
+  flock -n -x 9 || die "Launcher busy; retry"
+  flock -n -x 8 || die "Repository busy; retry"
+  safe_checkout
+  [[ -f "$target/lib/device-id.sh" ]] || die "Device identity helper unavailable"
+  source "$target/lib/device-id.sh"
+  _device_id_init /etc/server-tools /var/lib/server-tools regenerate || die "Device identity regeneration failed; inspect local files"
+ ) 9>/run/server-tools/locks/launcher.lock 8<>/run/server-tools/locks/repository.lock
+ echo "New device identity created. Check network and sender configuration before restarting services."
+}
 case "${1:-help}" in
  install|auto) install_all ;;
  auth) change_auth "${2:-}" ;;
  launcher-update) update_launcher ;;
+ regenerate-device-id) regenerate_device_id "${2:-}" ;;
  sync) require_root; "$launcher" --sync-now ;;
  repair-sync) require_root; "$launcher" --repair-sync ;;
  check-config) require_root; "$launcher" --check-config ;;
  status|health-check) show_status ;;
  uninstall) uninstall_framework "${2:---dry-run}" ;;
- help|-h|--help) echo "Usage: $0 {install|auto|sync|repair-sync|check-config|launcher-update|status|health-check|uninstall|help|auth https|auth ssh}" ;;
+ help|-h|--help) echo "Usage: $0 {install|auto|sync|repair-sync|check-config|launcher-update|status|health-check|regenerate-device-id --apply|uninstall|help|auth https|auth ssh}" ;;
  *) die "Unknown action" ;;
 esac
