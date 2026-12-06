@@ -169,6 +169,7 @@ jq -e '.system.git_branch == null and .db.git_branch == null and (.system | has(
 _mqtt_git_branch() { printf '%s\n' main; }
 payload=$(mqtt_build_event heartbeat heartbeat Test 0 '{}')
 jq -e '.system.git_branch == "main" and .db.git_branch == "main"' <<< "$payload" >/dev/null
+_mqtt_git_branch() { printf '%s\n' testing; }
 # Complex V3 values round trip and never get serialized twice.
 check project-zomboid info 0 '{"reasons":{"nested":[1,true,null]},"mod_result":null}' '(.db.reasons | fromjson) == .details.reasons and .db.mod_result == null'
 check project-zomboid info 0 '{"reasons":{}}' '.db.reasons == "{}"'
