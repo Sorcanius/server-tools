@@ -14,6 +14,8 @@ framework_step() {
     return "$rc"
 }
 framework_step permissions PERMISSION_FAILED "Permission enforcement failed" "$repo/bootstrap/apply-permissions.sh"
+source "$repo/lib/device-id.sh"
+framework_step device-identity DEVICE_ID_INIT_FAILED "Device identity initialization failed" _device_id_init /etc/server-tools /var/lib/server-tools
 # Publish actual checkout metadata before dependency/configuration work, so
 # non-root senders do not depend on sync.conf or on later dispatch success.
 publish_checkout_metadata() (
