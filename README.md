@@ -133,7 +133,7 @@ Aktuelle zentrale Defaults:
 
 - Debian-Update: täglich 04:00 Uhr, zufälliger Delay bis 7200 s; dadurch effektiver Start zwischen 04:00 und 06:00 Uhr.
 - Mount-Check: stündlich, zufälliger Delay bis 300 s.
-- Heartbeat: alle fünf Minuten, ohne Random-Delay, als server-tools, Timeout 60 s.
+- Heartbeat: jede Minute (60 s), ohne Random-Delay, als server-tools, Ausführungs-Timeout 60 s. Aktive lokale Zeitplan-Overrides bleiben erhalten.
 - Project-Zomboid-Update: Wartungsfenster entsprechend dem bisherigen Betrieb; automatische Restarts nicht während der regulären Spielzeit.
 
 Random-Delays gehören in Scheduler-/Konfiguration und nicht in die Fachskripte.
@@ -166,7 +166,7 @@ Topic-Beispiele (jeweils relativ zu `home/device/server-tools/`):
 
 Jedes Ereignis wird nur auf seinem neuen Topic veröffentlicht. Kein paralleles Publishing auf der vorherigen Topic-Struktur. Das äußere `schema_version: 2` bleibt unverändert. Neu erzeugte Ereignisse verwenden `db_version: 3`; Empfänger müssen während des gestaffelten Rollouts V1, V2 und V3 entsprechend ihrer tatsächlichen Unterstützung unterscheiden. Vor Übernahme nach testing/main insbesondere bisherige JSONB-Spalten und automatische Typzuordnung prüfen; server-tools führt keine DDL aus. Empfänger mit alter kategoriespezifischer Subscription müssen angepasst werden. Bei einem gemeinsamen Eingang erfolgt die Benachrichtigungsfilterung per Service oder Kategorie (ODER), damit überlappende Regeln nicht doppelt weiterleiten.
 
-Heartbeat-Standardintervall: 300 Sekunden; empfohlener Offline-Timeout: 660 Sekunden. Der Dispatcher veröffentlicht die tatsächlich ausgecheckte Git-Revision und den Branch früh im Ablauf unter `/var/lib/server-tools/public/revision` und `/var/lib/server-tools/public/branch`; .git bleibt root-only. MQTT enthält `system.git_branch` und `db.git_branch` (String oder null).
+Heartbeat-Standardintervall: 60 Sekunden; empfohlener Offline-Timeout: 2,2 × effektives `interval_s` (132 Sekunden beim neuen Standard, 660 Sekunden beim bisherigen 300-s-Intervall). Empfänger müssen während des gestaffelten Rollouts die tatsächlich gemeldeten Intervalle berücksichtigen. Der Dispatcher veröffentlicht die tatsächlich ausgecheckte Git-Revision und den Branch früh im Ablauf unter `/var/lib/server-tools/public/revision` und `/var/lib/server-tools/public/branch`; .git bleibt root-only. MQTT enthält `system.git_branch` und `db.git_branch` (String oder null).
 
 Keine Zugangsdaten ins Repository übernehmen. Node-RED und Datenbankschema sind getrennte Rollout-Schritte.
 
