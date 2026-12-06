@@ -54,4 +54,11 @@ rm -f -- "$copy"
 _device_id_init "$config" "$state"
 cmp -s "$original" "$copy"
 echo 'OK missing original, invalid identity, unsafe mode and symlink rejected'
+_device_id_init "$config" "$state" regenerate
+rotated=$(_device_id_read "$original")
+[[ "$rotated" != "$first" ]]
+cmp -s "$original" "$copy"
+_device_id_init "$config" "$state"
+[[ $(_device_id_read "$original") == "$rotated" ]]
+echo 'OK explicit regeneration and stable subsequent initialization'
 echo 'All device identity tests passed (temporary directories only).'
