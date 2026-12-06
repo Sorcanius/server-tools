@@ -33,8 +33,11 @@ class SchedulerTests(unittest.TestCase):
             with self.subTest(schedule=schedule):
                 self.assertEqual(sc.nominal_interval_seconds(schedule), expected)
     def test_nominal_interval_from_effective_config(self):
-        _, jobs = sc.defaults('heartbeat|base|*/5 * * * *|0|60|server-tools|/opt/server-tools/test.sh')
-        for local, expected in (('# heartbeat.schedule=*/10 * * * *', 300),
+        central = path.parents[1] / 'config/jobs.conf'
+        _, jobs = sc.defaults(central.read_text(encoding='utf-8'))
+        for local, expected in (('', 60),
+                                ('# heartbeat.schedule=*/5 * * * *', 60),
+                                ('heartbeat.schedule=*/5 * * * *', 300),
                                 ('heartbeat.schedule=*/10 * * * *', 600),
                                 ('heartbeat.schedule=*/7 * * * *', None)):
             effective = sc.cfg.effective(jobs, local)
