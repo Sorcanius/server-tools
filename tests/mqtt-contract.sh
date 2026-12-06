@@ -22,6 +22,7 @@ rm -f -- "$branch_file"
 if _mqtt_read_branch_file "$branch_file" >/dev/null; then exit 1; fi
 # Use a predictable branch for contract checks independent of CI checkout.
 _mqtt_git_branch() { printf '%s\n' testing; }
+_mqtt_device_id() { printf '%s\n' 12345678-1234-4234-8234-123456789abc; }
 # Avoid reading production credentials or performing any network operation.
 _mqtt_loaded=1
 MQTT_HOST=example.invalid MQTT_PORT=1883 MQTT_USER='' MQTT_PASSWORD='' MQTT_NEW_ENABLED=true
@@ -29,7 +30,9 @@ check() {
     local service=$1 category=$2 rc=$3 details=$4 assertion=$5 payload
     payload=$(mqtt_build_event "$category" "$service" 'Test' "$rc" "$details")
     jq -e --arg service "$service" --arg category "$category" --argjson rc "$rc" \
-      '.schema_version == 2 and .db.db_version == 2 and
+      '.schema_version == 2 and .db.db_version == 3 and
+       .system.device_id == "12345678-1234-4234-8234-123456789abc" and .db.device_id == .system.device_id and
+       all(.db[]; type != "array" and type != "object") and
        .db.event_id == .event_id and .db.hostname == "test" and .db.ip == null and
        .system.git_branch == "testing" and .db.git_branch == .system.git_branch and
        .db.time == .system.timestamp_utc and .db.timezone_offset == .system.timezone_offset and
@@ -49,12 +52,12 @@ check() {
     printf 'OK %s (%s)\n' "$service" "$category"
 }
 check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
- '.db.uptime_s == 123 and .db.interval_s == 300 and .db.git_commit == "abc" and (.db | length) == 19 and .details.future.x == 1 and (.db | has("future") | not)'
+ '.db.uptime_s == 123 and .db.interval_s == 300 and .db.git_commit == "abc" and (.db | length) == 20 and .details.future.x == 1 and (.db | has("future") | not)'
 check heartbeat heartbeat 0 '{"interval_seconds":600}' '.details.interval_seconds == 600 and .db.interval_s == 600'
 check heartbeat heartbeat 0 '{"interval_seconds":null}' '(.db | has("interval_s")) and .db.interval_s == null'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'
 check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '(.db.intervals | type) == "string" and (.db.intervals | fromjson) == .details.intervals and .details.intervals[0].energy_wh == 25 and .db.energy_wh == 25 and .db.complete_day == false and (.db | has("latitude") | not)'
-# Temporary development wire-format experiment; review before testing promotion.
+# V3 serializes every allowed complex value, not just PV arrays.
 check pv-forecast info 0 '{"intervals":[]}' '(.db.intervals | fromjson) == [] and .details.intervals == []'
 check pv-forecast info 0 '{"intervals":null}' '(.db | has("intervals")) and .db.intervals == null'
 check pv-forecast error 1 '{"error_code":"WEATHER_DATA_UNAVAILABLE"}' '(.db | has("intervals") | not) and .db.error_code == "WEATHER_DATA_UNAVAILABLE"'
@@ -63,7 +66,7 @@ check server-tools-launcher success 0 '{"error_code":"FRAMEWORK_RECOVERED","stag
 check debian-update success 0 '{"updated":true}' '.db.updated == true'
 check debian-update error 100 '{"step":"apt update","error":"test"}' '.db.step == "apt update" and .db.error == "test"'
 check mount-check warning 0 '{"repaired":["/mnt/a"],"failed":[],"legacy_status":0,"checked":2,"reason":"mountpoints_repaired"}' \
- '.db.repaired == ["/mnt/a"] and .db.failed == [] and .db.checked == 2'
+ '(.db.repaired | fromjson) == ["/mnt/a"] and (.db.failed | fromjson) == [] and .db.checked == 2 and .details.repaired == ["/mnt/a"]'
 check project-zomboid success 0 '{"available_version":"12345678901234567890","installed_version":"1","mod_check":"unknown","mod_result":null}' \
  '.db.available_version == "12345678901234567890" and .db.mod_result == null'
 check project-zomboid error 1 '{"update_type":"server","error":"query failed"}' '.db.error == "query failed"'
@@ -82,14 +85,18 @@ _mqtt_pub() {
     [[ "$5" == 1 && "$6" == home/device/server-tools/heartbeat/info/test.local && "$7" == "$payload" ]]
 }
 mqtt_publish_prepared "$payload"
-# A queued version-1 event is reprojected without changing the envelope.
-legacy=$(jq -c '.db = {db_schema_version:1,system_hostname:.system.hostname}' <<< "$payload")
+# A queued V1 event is reprojected onto V2 without adding current identity.
+legacy=$(jq -c 'del(.system.device_id) | .db = {db_schema_version:1,system_hostname:.system.hostname}' <<< "$payload")
 _mqtt_pub() {
     [[ "$6" == home/device/server-tools/heartbeat/info/test.local ]]
     jq -e --argjson old "$legacy" --argjson expected "$payload" \
-      '(. | del(.db)) == ($old | del(.db)) and .db == $expected.db' <<< "$7" >/dev/null
+      '(. | del(.db)) == ($old | del(.db)) and .db == ($expected.db | del(.device_id) | .db_version = 2)' <<< "$7" >/dev/null
 }
 mqtt_publish_prepared "$legacy"
+# Old prepared V2 events retain the original envelope and DB encoding.
+old_v2=$(jq -c 'del(.system.device_id,.db.device_id) | .db.db_version = 2' <<< "$payload")
+_mqtt_pub() { [[ "$7" == "$old_v2" ]]; }
+mqtt_publish_prepared "$old_v2"
 _mqtt_pub() { return 1; }
 if mqtt_publish_prepared "$payload"; then exit 1; fi
 mqtt_publish_event info heartbeat Test
@@ -162,4 +169,28 @@ jq -e '.system.git_branch == null and .db.git_branch == null and (.system | has(
 _mqtt_git_branch() { printf '%s\n' main; }
 payload=$(mqtt_build_event heartbeat heartbeat Test 0 '{}')
 jq -e '.system.git_branch == "main" and .db.git_branch == "main"' <<< "$payload" >/dev/null
+# Complex V3 values round trip and never get serialized twice.
+check project-zomboid info 0 '{"reasons":{"nested":[1,true,null]},"mod_result":null}' '(.db.reasons | fromjson) == .details.reasons and .db.mod_result == null'
+check project-zomboid info 0 '{"reasons":{}}' '.db.reasons == "{}"'
+check project-zomboid info 0 '{"reasons":"[1,2]"}' '.db.reasons == "[1,2]"'
+# Stable UUID across mutable host metadata; event IDs still unique.
+first=$(mqtt_build_event heartbeat heartbeat Test 0 '{}')
+MQTT_STATIC_SYSTEM=$(jq -c '.hostname="renamed" | .fqdn="renamed.local" | .ip="192.0.2.10"' <<< "$MQTT_STATIC_SYSTEM")
+second=$(mqtt_build_event heartbeat heartbeat Test 0 '{}')
+jq -e --argjson first "$first" '.db.device_id == $first.db.device_id and .db.fqdn != $first.db.fqdn and .db.ip != $first.db.ip and .event_id != $first.event_id' <<< "$second" >/dev/null
+# Reject malformed V3 payloads before broker publication.
+publish_attempts=0
+_mqtt_pub() { publish_attempts=$((publish_attempts+1)); return 0; }
+for mutation in 'del(.db.device_id)' 'del(.system.device_id)' '.db.device_id = null' '(.db.device_id,.system.device_id) = "invalid"' '.db.device_id = "12345678-1234-4234-8234-123456789abd"' '.db.message = []'; do
+    mutated=$(jq -ce "$mutation" <<< "$second")
+    if mqtt_publish_prepared "$mutated" >/dev/null 2>&1; then
+        echo "Invalid V3 payload accepted: $mutation" >&2
+        exit 1
+    fi
+done
+[[ "$publish_attempts" == 0 ]]
+_mqtt_device_id() { return 1; }
+if mqtt_build_event heartbeat heartbeat Test 0 '{}' >/dev/null 2>&1; then exit 1; fi
+diagnostic=$(mqtt_build_event error server-tools-launcher Test 1 '{}')
+jq -e '(.system | has("device_id")) and (.db | has("device_id")) and .system.device_id == null and .db.device_id == null' <<< "$diagnostic" >/dev/null
 echo 'All MQTT contract tests passed (no network or production disk operations).'
