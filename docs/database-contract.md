@@ -2,7 +2,7 @@
 
 Äußeres MQTT-Schema 2 bleibt unverändert. Der nachfolgende DB-Vertrag Version 3 (`db_version: 3`) ist der verbindliche Soll-Standard für alle Neuentwicklungen und künftigen Erweiterungen der DB-Schnittstelle, unabhängig von Job/Service/Projekt/Tool.
 
-**Umsetzungsstand:** Der vorhandene Code erzeugt weiterhin Version 2 (`db_version: 2`), einschließlich des erfolgreichen, noch experimentellen PV-Forecast-Tests mit serialisierten Intervallen. Die Umstellung bestehender Sender, gemeinsamer Bibliotheken und Empfänger ist eine gesonderte offene Migration. Dieses Dokument ändert keine laufende Implementierung und aktiviert Version 3 nicht. Neue oder erweiterte Schnittstellen müssen Version 3 vor ihrer Veröffentlichung tatsächlich implementieren und testen; ein bloßer Versionswechsel genügt nicht.
+**Umsetzungsstand:** Die gemeinsame MQTT-Bibliothek erzeugt neu erstellte Ereignisse als Version 3 (`db_version: 3`) mit persistenter Installations-UUID. Die zentrale Serialisierung komplexer freigegebener Werte ersetzt das frühere PV-Experiment. Alte vorbereitete V2-Ereignisse bleiben beim Versand unverändert, V1 wird weiterhin auf V2 projiziert. Empfänger-/Tabellenmigration und Live-Abnahme bleiben offen.
 
 ## Grundregeln
 
@@ -39,11 +39,12 @@ Beispiel (gekürzter Ausschnitt):
 }
 ```
 
-## Gemeinsame Spalten (16)
+## Gemeinsame Spalten (17 in V3)
 
 | Spalte | Quelle / SQL-Typ |
 | --- | --- |
-| db_version | 3 (V3-Soll), 2 (bestehende V2-Sender) / integer |
+| db_version | 3 (neu erzeugte V3-Ereignisse), 2 (V2/alte V1-Queue) / integer |
+| device_id | system.device_id / text, UUID v4 im kanonischen Kleinbuchstabenformat; null nur bei Framework-Diagnosen ohne verfügbare Identität, bei historischen V1/V2 nicht nachträglich erfinden |
 | event_id | event_id / text |
 | time | system.timestamp_utc / timestamptz |
 | hostname | system.hostname / text |
@@ -61,6 +62,8 @@ Beispiel (gekürzter Ausschnitt):
 | exit_code | details.exit_code / integer |
 
 `git_branch` beschreibt den tatsächlich ausgecheckten Branch. Root liest Git direkt; unprivilegierte installierte Sender lesen die vom Dispatcher publizierte Branch-Datei. Kommentiertes oder fehlendes lokales branch-Override bedeutet main als Auswahl, aber nicht als Ersatz für nicht nachweisbare Checkout-Metadaten. Bei unbekanntem Branch null statt irreführender Angabe. Git-Metadaten und lokale Sync-Konfiguration bleiben root-only.
+
+`device_id` bezeichnet die Installation, nicht die Hardware, den Hostnamen, die IP/MAC oder die Proxmox-ID. Root liest das dauerhafte Original, unprivilegierte Sender die vom Dispatcher veröffentlichte Kopie. Neue reguläre Ereignisse ohne gültige UUID werden nicht erzeugt. V3-Publish validiert Übereinstimmung von system/db und die skalare Projektion. Framework-Diagnosen dürfen ausnahmsweise null senden. Siehe [README: Dauerhafte Geräteidentität](../README.md#dauerhafte-geräteidentität). Empfänger gruppieren nach UUID; bei Altdaten ohne UUID FQDN nur als vorläufige Zuordnung verwenden, Backfill erst nach eindeutiger Prüfung. Identität ist kein Authentifizierungsnachweis; Klone müssen explizit neu identifiziert werden.
 
 ## Services und Spaltenzuordnungen
 
@@ -99,25 +102,25 @@ Die Quelle ist jeweils `details.<Quellfeld>`. Gleiche Namen bleiben unverändert
 `timestamp` → `query_timestamp`, `request_id`, `client`, `client_id`, `client_ip`, `client_mac`, `domain`, `query_type`, `target`.
 
 
-Heartbeat hat damit 19 Spalten einschließlich `time`. `interval_s` ist das nominelle, gleichmäßige Intervall aus dem effektiven Scheduler-Zeitplan (zentraler Default oder aktiver lokaler Override). Bei unregelmäßigen Zeitplänen, eingeschränkten Kalendertagen oder manuellem Aufruf ohne Scheduler-Metadaten ist es null. Es beschreibt geplante Slots, nicht tatsächlich beobachtete Abstände inklusive Random-Delay, Ausfällen oder Sommerzeitwechsel. Pi-hole `query_timestamp` ist der fachliche DNS-Zeitstempel (ISO-8601), nicht `time`. PV-Intervalle werden im V3-Soll als JSON-String in einer TEXT-Spalte gespeichert; das fachliche Array in details bleibt erhalten. Der Entwicklungstest verwendet diese Kodierung bereits bei db_version 2, ist aber keine vollständige V3-Implementierung.
+Heartbeat hat damit in V3 20 Spalten einschließlich `time` (V2: 19). `interval_s` ist das nominelle, gleichmäßige Intervall aus dem effektiven Scheduler-Zeitplan (zentraler Default oder aktiver lokaler Override). Bei unregelmäßigen Zeitplänen, eingeschränkten Kalendertagen oder manuellem Aufruf ohne Scheduler-Metadaten ist es null. Es beschreibt geplante Slots, nicht tatsächlich beobachtete Abstände inklusive Random-Delay, Ausfällen oder Sommerzeitwechsel. Pi-hole `query_timestamp` ist der fachliche DNS-Zeitstempel (ISO-8601), nicht `time`. PV-Intervalle (`intervals`, Array von Intervallobjekten), Mount-Check (`repaired`, `failed`, Listen von Mountpfaden) und Project-Zomboid (`reasons`, fachliche Gründe) werden bei komplexem Inhalt in V3 zentral als JSON-Strings mit SQL-Zieltyp TEXT übertragen. Das fachliche Objekt/Array in details bleibt erhalten. Das frühere PV-Experiment verwendete diese Kodierung schon in V2. Bereits skalare Werte bleiben unverändert.
 
 ## Rollout / Migration
 
-Version 1 (`db_schema_version: 1`) ist das ursprüngliche Format, Version 2 (`db_version: 2`) die bisherige standardisierte Projektion mit nativen Arrays/Objekten (PV-Experiment ausgenommen), Version 3 (`db_version: 3`) der neue flache Soll-Standard. Während der Migration sind die tatsächlich unterstützten Versionen explizit zu unterscheiden. Neue Schnittstellen dürfen erst nach Implementierung der V3-Projektion und Prüfung der Empfänger als V3 veröffentlicht werden.
+Version 1 (`db_schema_version: 1`) ist das ursprüngliche Format, Version 2 (`db_version: 2`) die bisherige standardisierte Projektion mit nativen Arrays/Objekten (PV-Experiment ausgenommen), Version 3 (`db_version: 3`) der neue flache Senderstandard mit Geräteidentität. Während der Migration sind die tatsächlich unterstützten Versionen explizit zu unterscheiden. Neue Schnittstellen dürfen erst nach Implementierung der V3-Projektion und Prüfung der Empfänger als V3 veröffentlicht werden.
 
 - Keine SQL-DDL durch server-tools. Bestehende Version-1-Tabellen werden nicht automatisch umbenannt, gelöscht oder überschrieben. Vor Übernahme nach testing/main Empfänger und bestehende Tabellen kontrolliert migrieren (Backup, Typen und TimescaleDB-Zeitspalte prüfen).
-- Während gestaffeltem Rollout unterscheiden: Version 1 `db_schema_version: 1`, Version 2 `db_version: 2`. V1 auf V2 abbilden, einschließlich altem Ereigniszeitpunkt; zuvor gespeicherte Empfangszeiten sind nicht notwendigerweise Ereigniszeiten. Historische Daten nicht blind umschreiben. Keine Doppelspalten durch unkontrolliertes automatisches ALTER.
+- Während gestaffeltem Rollout unterscheiden: Version 1 `db_schema_version: 1`, Version 2 `db_version: 2`, Version 3 `db_version: 3`. Insbesondere neue `device_id` als TEXT und bisherige native JSONB-/Array-Spalten vor Migration prüfen; V3-komplexe Felder sind TEXT. Keine bestehenden Spalten blind konvertieren. V1 auf V2 abbilden, einschließlich altem Ereigniszeitpunkt; zuvor gespeicherte Empfangszeiten sind nicht notwendigerweise Ereigniszeiten. Historische Daten nicht blind umschreiben. Keine Doppelspalten durch unkontrolliertes automatisches ALTER.
 - Persistente V1-Queue-Events werden beim erneuten Publish aus ihrem unveränderten ursprünglichen Envelope auf Version 2 projiziert; keine aktuellen Metadaten nachtragen. Bereits vorbereitete V2-Events bleiben unverändert. Pi-hole-Langzeitprozess nach Rollout kontrolliert neu starten; bereits laufende Prozesse können den alten Code weiterverwenden.
-- Offline-Contract-Test: `bash tests/mqtt-contract.sh`. Live: tatsächlichen Branch als root und server-tools vergleichen, auch ohne aktives branch-Override; SQL-Zeiten, Spaltennamen und JSONB prüfen.
+- Offline-Contract-Tests: `bash tests/mqtt-contract.sh`, `sudo bash tests/device-id.sh` (temporäre Verzeichnisse). Live: tatsächlichen Branch als root und server-tools vergleichen, auch ohne aktives branch-Override; SQL-Zeiten, Spaltennamen und JSONB prüfen.
 
 
-## TODO – Migration bestehender Implementierungen auf V3
+## V3 – Implementierungsstand und offene Migration
 
-Noch nicht umgesetzt; keine automatische Änderung im Zuge dieser Vertragsfestlegung.
+Die gemeinsame Senderprojektion ist implementiert. Die folgenden Live-/Integrationsprüfungen bleiben offen; keine automatische Änderung der Datenbank.
 
-- [ ] Gemeinsame DB-Projektion in `lib/mqtt.sh` versionsbewusst erweitern, komplexe freigegebene Felder zentral serialisieren; PV-Experiment durch die allgemeine Lösung ersetzen.
+- [x] Gemeinsame DB-Projektion in `lib/mqtt.sh` versionsbewusst erweitert, komplexe freigegebene Felder zentral serialisiert; PV-Experiment durch die allgemeine V3-Lösung ersetzt. Geräte-UUID ergänzt.
 - [ ] Bestehende Jobs, Services, Projekte, Tools und direkte Publisher (einschließlich Pi-hole, Mount-Check, Project Zomboid, Disk-Check und PV-Forecast) auf alle komplexen DB-Felder prüfen; einzeln migrieren und dokumentieren. Auch rein skalare Sender und Framework-Ereignisse auf Versionierung und Kompatibilität prüfen.
 - [ ] Empfänger (Node-RED), automatische SQL-Tabellen-/Spaltenerstellung, Typzuordnung und bestehende Tabellen kontrolliert auf V3 vorbereiten; alte V1/V2-Daten und experimentelle PV-Daten berücksichtigen. Keine unkontrollierte Typänderung, kein Datenverlust.
-- [ ] Persistente MQTT-Queues und ältere vorbereitete Nachrichten versionsbewusst behandeln; event_id und ursprüngliche Ereigniszeit bei Wiederholung erhalten. Keine ungeprüfte Neuetikettierung alter Daten als V3.
-- [ ] Contract-Tests, komponentenspezifische Dokumentation und Live-Tests (JSON-String bleibt nach JSON2Object erhalten, keine zusätzlichen Spalten, verlustfreie Rückumwandlung, vollständige Ereignisübertragung) ergänzen.
+- [x] Codepfad für persistente Queues versionsbewusst: V1 → V2, V2 unverändert, V3 validiert; event_id und Ereigniszeit bleiben unverändert, keine nachträgliche Geräte-ID für historische Events. Live-Queue-Abnahme offen.
+- [ ] Ergänzte Offline-Contract-Tests und komponentenspezifische Dokumentation prüfen; Live-Tests (JSON-String bleibt nach JSON2Object erhalten, keine zusätzlichen Spalten, verlustfreie Rückumwandlung, vollständige Ereignisübertragung) ausführen.
 - [ ] Vor Übernahme einer V3-Implementierung nach testing Empfängerkompatibilität, Versionsübergang und Datenmigration prüfen. Freigabe und Übernahme erfolgen ausschließlich durch den Repository-Eigentümer.
