@@ -134,7 +134,7 @@ Aktuelle zentrale Defaults:
 - Debian-Update: täglich 04:00 Uhr, zufälliger Delay bis 7200 s; dadurch effektiver Start zwischen 04:00 und 06:00 Uhr.
 - Mount-Check: stündlich, zufälliger Delay bis 300 s.
 - Heartbeat: jede Minute (60 s), ohne Random-Delay, als server-tools, Ausführungs-Timeout 60 s. Aktive lokale Zeitplan-Overrides bleiben erhalten.
-- Project-Zomboid-Update: Wartungsfenster entsprechend dem bisherigen Betrieb; automatische Restarts nicht während der regulären Spielzeit.
+- Project-Zomboid-Update: alle 30 Minuten rund um die Uhr (Minute 25 und 55), ohne Random-Delay, Ausführungs-Timeout 1800 s. Bei erkannten Updates sind kontrollierte Restarts zu jeder Tageszeit möglich; Betreiber können den Zeitplan lokal einschränken.
 
 Random-Delays gehören in Scheduler-/Konfiguration und nicht in die Fachskripte.
 
