@@ -164,7 +164,7 @@ class ForecastTest(unittest.TestCase):
         self.assertIsNone(d['direct_radiation_w_m2'])
         self.assertEqual(d['orientations'][0]['gti_w_m2'],150)
         self.assertEqual(d['orientations'][0]['power_after_mppt_w'],150)
-        data[(0,180)][900]=(200,30,{})
+        data[(0,180)][900][900]=(200,30,{})
         self.assertIsNone(pv.interval_details(c,data,600,1200,600,3600,{})[1]['cloud_cover_percent'])
 
     def test_provider_diagnostics(self):
