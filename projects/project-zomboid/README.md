@@ -24,7 +24,7 @@ Nach jedem SteamCMD-Update setzt der Starter mit jq den Java-Heap auf -Xms1g und
 
 ## Updatecheck
 
-Der Schedulerjob project-zomboid-update läuft standardmäßig stündlich um Minute 55 von 00 bis 16 Uhr. Damit erfolgen automatische Restarts nicht in der regulären Spielzeit.
+Der Schedulerjob project-zomboid-update läuft standardmäßig alle 30 Minuten rund um die Uhr (`25,55 * * * *`, Minute 25 und 55). Bei erkanntem Update kann der aktive Server nach dem bestehenden Fünf-Minuten-Countdown zu jeder Tageszeit kontrolliert neu gestartet werden. Ein manuell gestoppter Dienst bleibt gestoppt. Betreiber können das Wartungsfenster durch einen aktiven Override `project-zomboid-update.schedule` in `/etc/server-tools/scheduler/jobs.local.conf` einschränken.
 
 Geprüft werden:
 
