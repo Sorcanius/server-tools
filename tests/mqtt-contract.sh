@@ -51,12 +51,30 @@ check() {
     mqtt_publish_prepared "$payload"
     printf 'OK %s (%s)\n' "$service" "$category"
 }
+# Exercise the real low-level publisher with a large stdin payload, but no network.
+(
+    large_payload=$(jq -cn '{data:("x"*200000)}')
+    mosquitto_pub() {
+        [[ "$*" == "-h example.invalid -p 1883 -q 1 -t test/topic -s" ]] || return 1
+        local received
+        received=$(cat)
+        [[ "$received" == "$large_payload" ]]
+    }
+    _mqtt_pub example.invalid 1883 '' '' 1 test/topic "$large_payload"
+)
 check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
  '.db.uptime_s == 123 and .db.interval_s == 300 and .db.git_commit == "abc" and (.db | length) == 20 and .details.future.x == 1 and (.db | has("future") | not)'
 check heartbeat heartbeat 0 '{"interval_seconds":600}' '.details.interval_seconds == 600 and .db.interval_s == 600'
 check heartbeat heartbeat 0 '{"interval_seconds":null}' '(.db | has("interval_s")) and .db.interval_s == null'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'
 check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '(.db.intervals | type) == "string" and (.db.intervals | fromjson) == .details.intervals and .details.intervals[0].energy_wh == 25 and .db.energy_wh == 25 and .db.complete_day == false and (.db | has("latitude") | not)'
+# Diagnostic fields travel through the existing intervals mapping without new columns.
+check pv-forecast info 0 '{"intervals":[{"sun_azimuth_deg":180,"sun_elevation_deg":12,"orientations":[{"orientation_index":1,"gti_w_m2":250}]}]}' '(.db.intervals | fromjson) == .details.intervals and .details.intervals[0].orientations[0].gti_w_m2 == 250'
+# Large daily JSON must not pass through external process argument limits.
+large_details=$(jq -cn '{intervals:[range(0;3000)|{power_w:123,sun_elevation_deg:20,orientations:[{orientation_index:1,gti_w_m2:200}]}]}')
+large_payload=$(mqtt_build_event info pv-forecast Test 0 "$large_details")
+[[ ${#large_payload} -gt 131072 ]]
+jq -e '(.db.intervals | fromjson) == .details.intervals' <<< "$large_payload" >/dev/null
 # V3 serializes every allowed complex value, not just PV arrays.
 check pv-forecast info 0 '{"intervals":[]}' '(.db.intervals | fromjson) == [] and .details.intervals == []'
 check pv-forecast info 0 '{"intervals":null}' '(.db | has("intervals")) and .db.intervals == null'

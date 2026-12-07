@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Generic, non-privileged PV generation forecast; no site profile in Git."""
 import argparse
+import calendar
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import grp
@@ -22,8 +23,15 @@ import config as shared
 DEFAULTS = HERE / 'config.conf'
 LOCAL = Path('/etc/server-tools/jobs/pv-forecast/config.conf')
 UTC = timezone.utc
-FIELDS = ('global_tilted_irradiance', 'temperature_2m')
-MODEL = 'gti-noct-v2'
+EXTRA_FIELDS = {
+    'shortwave_radiation': 'shortwave_radiation_w_m2',
+    'direct_radiation': 'direct_radiation_w_m2',
+    'diffuse_radiation': 'diffuse_radiation_w_m2',
+    'direct_normal_irradiance': 'direct_normal_irradiance_w_m2',
+    'cloud_cover': 'cloud_cover_percent',
+}
+FIELDS = ('global_tilted_irradiance', 'temperature_2m', *EXTRA_FIELDS)
+MODEL = 'gti-noct-v2'  # unchanged power model; interval diagnostics are additive
 MAX_FORECAST_DAYS = 14  # two days of UTC/API boundary padding
 FINE_HOURS = 48
 API = 'https://api.open-meteo.com/v1/forecast'
@@ -186,42 +194,119 @@ def fetch(c, orientation):
     raise ForecastError('WEATHER_DATA_UNAVAILABLE')
 
 
+def finite(value):
+    return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def read_series(data, step):
     ts = data['time']
-    columns = [data[k] for k in FIELDS]
+    columns = [data[k] for k in FIELDS[:2]]
     if not isinstance(ts,list) or not ts or any(len(x)!=len(ts) for x in columns):
         raise ForecastError('WEATHER_DATA_INVALID')
+    extra = {name: data.get(name) for name in EXTRA_FIELDS}
+    for name, values in extra.items():
+        if not isinstance(values, list) or len(values) != len(ts):
+            extra[name] = [None] * len(ts)
     result = {}
     previous = None
-    for t, gti, temp in zip(ts,*columns):
+    for i, (t, gti, temp) in enumerate(zip(ts,*columns)):
         if type(t) is not int or t%step or (previous is not None and t!=previous+step):
             raise ForecastError('WEATHER_DATA_INVALID')
         previous=t
-        # API labels radiation averages at the END of each interval.
-        result[t-step]=(gti,temp)
+        # Radiation is a preceding-interval mean; instantaneous temperature
+        # and cloud cover use the same end label for this source interval.
+        diagnostics = {key: extra[name][i] if finite(extra[name][i]) else None
+                       for name, key in EXTRA_FIELDS.items()}
+        result[t-step]=(gti,temp,diagnostics)
     return result
 
 
-def power(c, weather):
+def solar_position(timestamp, latitude, longitude):
+    """Approximate geometric sun position, NOAA fractional-year equations.
+    UTC, longitude east-positive, azimuth clockwise from true north.
+    No refraction, terrain or shading; negative elevation is retained.
+    """
+    dt = datetime.fromtimestamp(timestamp, UTC)
+    hour = dt.hour + dt.minute/60 + (dt.second + dt.microsecond/1e6)/3600
+    gamma = 2*math.pi/(366 if calendar.isleap(dt.year) else 365) * (
+        dt.timetuple().tm_yday - 1 + (hour-12)/24)
+    eqtime = 229.18*(0.000075 + 0.001868*math.cos(gamma) - 0.032077*math.sin(gamma)
+                     - 0.014615*math.cos(2*gamma) - 0.040849*math.sin(2*gamma))
+    decl = (0.006918 - 0.399912*math.cos(gamma) + 0.070257*math.sin(gamma)
+            - 0.006758*math.cos(2*gamma) + 0.000907*math.sin(2*gamma)
+            - 0.002697*math.cos(3*gamma) + 0.00148*math.sin(3*gamma))
+    ha = math.radians(((hour*60 + eqtime + 4*longitude) % 1440)/4 - 180)
+    lat = math.radians(latitude)
+    east = -math.cos(decl)*math.sin(ha)
+    north = math.cos(lat)*math.sin(decl) - math.sin(lat)*math.cos(decl)*math.cos(ha)
+    up = math.sin(lat)*math.sin(decl) + math.cos(lat)*math.cos(decl)*math.cos(ha)
+    azimuth = None if math.hypot(east,north) < 1e-12 else round(math.degrees(math.atan2(east,north)) % 360, 3) % 360
+    return dict(sun_azimuth_deg=azimuth,
+                sun_elevation_deg=round(math.degrees(math.asin(max(-1,min(1,up)))),3))
+
+
+def power_details(c, weather):
+    """Same DC model as power(); retain diagnostics from the actual calculation."""
     total = 0.0
     groups = defaultdict(float)
+    orientations = {}
+    group_orientation = defaultdict(lambda: defaultdict(float))
     for p in c['panels']:
-        gti, temp = weather[p['orientation']]
-        if not isinstance(gti,(float,int)) or isinstance(gti,bool) or not math.isfinite(gti):
+        o = p['orientation']
+        gti, temp = weather[o][:2]
+        if not finite(gti):
             raise ForecastError('WEATHER_DATA_MISSING')
         gti = max(0,gti)
         correction = 1.0
+        cell = temp + (p['noct']-20)*gti/800 if finite(temp) else None
         if c['temperature'] and gti:
-            if not isinstance(temp,(float,int)) or isinstance(temp,bool) or not math.isfinite(temp):
+            if cell is None:
                 raise ForecastError('WEATHER_DATA_MISSING')
-            cell = temp + (p['noct']-20)*gti/800
             correction = max(0,1+p['gamma']*(cell-25))
         watts = p['wp']*gti/1000*correction*p['loss']*(1+p['gain'])
+        a = orientations.setdefault(o, dict(wp=0, gti_w_m2=gti, cell_sum=0,
+                                             cell_valid=True, factor_sum=0,
+                                             power_before_mppt_w=0, power_after_mppt_w=0))
+        a['wp'] += p['wp']
+        a['cell_valid'] &= cell is not None
+        if cell is not None:
+            a['cell_sum'] += p['wp']*cell
+        a['factor_sum'] += p['wp']*correction
+        a['power_before_mppt_w'] += watts
         if p['mppt'] is None:
             total += watts
+            a['power_after_mppt_w'] += watts
         else:
             groups[p['mppt']] += watts
-    return total + sum(min(v,c['limits'][k]) for k,v in groups.items())
+            group_orientation[p['mppt']][o] += watts
+    for k, v in groups.items():
+        ratio = min(1,c['limits'][k]/v) if v else 1
+        for o, watts in group_orientation[k].items():
+            orientations[o]['power_after_mppt_w'] += watts*ratio
+    # Keep the original addition order and MPPT clipping formula.
+    power_w = total + sum(min(v,c['limits'][k]) for k,v in groups.items())
+    before = total + sum(groups.values())
+    first = weather[min(orientations)]
+    diagnostics = {key: (first[2].get(key) if len(first)>2 else None)
+                   for key in EXTRA_FIELDS.values()}
+    diagnostics.update(temperature_2m_c=first[1] if finite(first[1]) else None,
+                       power_before_mppt_w=before,
+                       mppt_clipping_w=before-power_w)
+    # Index is one-based, sorted by (tilt, azimuth); no local profile or IDs.
+    for index, o in enumerate(sorted(orientations),1):
+        a = orientations[o]
+        diagnostics.update({
+            (index,'gti_w_m2'): a['gti_w_m2'],
+            (index,'cell_temperature_c'): a['cell_sum']/a['wp'] if a['cell_valid'] else None,
+            (index,'temperature_factor'): a['factor_sum']/a['wp'],
+            (index,'power_before_mppt_w'): a['power_before_mppt_w'],
+            (index,'power_after_mppt_w'): a['power_after_mppt_w'],
+        })
+    return power_w, diagnostics
+
+
+def power(c, weather):
+    return power_details(c, weather)[0]
 
 
 def iso(t):
@@ -232,10 +317,12 @@ def day_start(day,zone):
     return int(datetime.combine(day,datetime.min.time(),zone).timestamp())
 
 
-def interval_energy(c, series, start, end, output_step, fine_end, cache):
-    """Integrate modeled DC power over overlapping source intervals in Wh."""
+def interval_details(c, series, start, end, output_step, fine_end, cache):
+    """Integrate DC power and time-weight diagnostics over source overlaps."""
     t = start
     energy = 0.0
+    sums = defaultdict(float)
+    missing = set()
     while t < end:
         fine = output_step < 3600 and t < fine_end
         step = 900 if fine else 3600
@@ -244,13 +331,34 @@ def interval_energy(c, series, start, end, output_step, fine_end, cache):
         key = (step, source_start)
         if key not in cache:
             try:
-                cache[key] = power(c, {orientation: data[step][source_start]
+                cache[key] = power_details(c, {orientation: data[step][source_start]
                                       for orientation, data in series.items()})
             except KeyError:
                 raise ForecastError('WEATHER_DATA_INCOMPLETE') from None
-        energy += cache[key] * (stop - t) / 3600
+        watts, values = cache[key]
+        seconds = stop-t
+        energy += watts * seconds / 3600
+        for name, value in values.items():
+            if value is None:
+                missing.add(name)
+            else:
+                sums[name] += value*seconds
         t = stop
-    return energy
+    diagnostics = {}
+    orientations = {}
+    for key in sums.keys() | missing:
+        value = None if key in missing else round(sums[key]/(end-start), 4 if isinstance(key,tuple) and key[1]=='temperature_factor' else 3)
+        if isinstance(key,tuple):
+            index, name = key
+            orientations.setdefault(index,dict(orientation_index=index))[name] = value
+        else:
+            diagnostics[key] = value
+    diagnostics['orientations'] = [orientations[k] for k in sorted(orientations)]
+    return energy, diagnostics
+
+
+def interval_energy(c, series, start, end, output_step, fine_end, cache):
+    return interval_details(c, series, start, end, output_step, fine_end, cache)[0]
 
 
 def forecast(c, series, now, forecast_id):
@@ -268,10 +376,11 @@ def forecast(c, series, now, forecast_id):
         while t < end:
             stop = min(t+step,end)
             duration = stop-t
-            energy = interval_energy(c,series,t,stop,step,fine_end,cache)
+            energy, diagnostics = interval_details(c,series,t,stop,step,fine_end,cache)
+            diagnostics.update(solar_position((t+stop)/2,c['latitude'],c['longitude']))
             by_day[day].append(dict(start_utc=iso(t),end_utc=iso(stop),
                  duration_seconds=duration,power_w=round(energy*3600/duration,2),
-                 energy_wh=round(energy,3)))
+                 energy_wh=round(energy,3), **diagnostics))
             t=stop
     if not by_day:
         raise ForecastError('FORECAST_WINDOW_EMPTY')

@@ -36,7 +36,8 @@ GTI from Open-Meteo per orientation, with a simple NOCT cell-temperature
 correction and configurable static losses/bifacial gain; optional aggregate
 MPPT clipping. No AC inverter clipping, storage or curtailment model.
 Directional shading, wind-based thermal correction, adaptive calibration and
-per-panel output are not implemented in this first version. Use static losses
+individual panel output are not implemented. Orientation-level diagnostics are
+available but do not change the power calculation. Use static losses
 only as a provisional estimate. Provider may interpolate quarter-hour data.
 Weather radiation represents the preceding interval; timestamps are converted
 to explicit UTC start/end. Past and partially elapsed intervals are excluded.
@@ -62,8 +63,42 @@ home/device/server-tools/pv-forecast/info/<fqdn>, QoS 1, no retain.
 All chunks share forecast_id and generated_at_utc. intervals is a JSONB array
 of start_utc, end_utc, duration_seconds, power_w and energy_wh.
 Daily aggregate energy_wh, peak_w, peak_start_utc, complete_day, forecast_date
-and provider/model_version are allowlisted. No site or panel metadata is
-published (standard server-tools system envelope still applies).
+and provider/model_version are allowlisted. The DB V3 projection serializes
+intervals as JSON text; existing consumers can continue to read the old keys.
+
+Additive interval diagnostics (no change to model_version or power model):
+- sun_azimuth_deg (true north=0, east=90, south=180) and sun_elevation_deg
+  are approximate geometric solar coordinates at the UTC interval midpoint.
+  NOAA fractional-year equations, no atmospheric refraction or shading.
+  Negative elevation is retained; azimuth is null at the geometric singularity.
+- shortwave_radiation_w_m2 (GHI), direct_radiation_w_m2 (horizontal direct),
+  diffuse_radiation_w_m2 (DHI), direct_normal_irradiance_w_m2 (DNI),
+  temperature_2m_c and cloud_cover_percent use the same source intervals and
+  overlap weighting as power. Temperature and cloud cover are instantaneous
+  provider samples at the source end, treated as representative of that
+  interval, not independently calculated interval means. Common weather is
+  taken from the first sorted orientation response. Missing optional data
+  remains null (also when any part of an output interval is missing).
+- power_before_mppt_w and mppt_clipping_w expose the DC calculation before
+  limits and the modeled amount clipped.
+- orientations lists one entry per distinct effective (tilt, azimuth), sorted
+  ascending by that pair, with a one-based orientation_index. Flat modules
+  use the existing canonical azimuth=180. Each entry contains gti_w_m2,
+  cell_temperature_c, temperature_factor, power_before_mppt_w and
+  power_after_mppt_w. Cell temperature and factor are weighted by panel Wp
+  within each orientation, then by elapsed seconds. Cell temperature is the
+  NOCT estimate even when correction is disabled; the applied factor is then
+  1. Shared MPPT clipping is allocated proportionally to each orientation's
+  modeled input power within that MPPT. Power figures are means, not peaks.
+  The sum of orientation outputs equals interval power within rounding.
+No raw coordinates, local MPPT identifiers or module profile are published.
+The index can be matched against the local configuration; it may change
+if the set of orientations changes. Solar positions can indirectly reveal
+location information, so protect access to the MQTT and DB data.
+Sources: https://gml.noaa.gov/grad/solcalc/solareqns.PDF and
+https://open-meteo.com/en/docs.
+MQTT delivery uses stdin rather than command-line arguments for large JSON.
+Actual broker message limits and storage overhead must be checked on rollout.
 Consumers should replace a displayed day only with a newer complete chunk;
 a failed publish can leave only some days updated. No forecast values are
 published if weather calculation fails. A new job run refreshes the snapshot;

@@ -68,10 +68,10 @@ _mqtt_configured_host() {
 
 _mqtt_pub() {
     local host=$1 port=$2 user=$3 password=$4 qos=$5 topic=$6 payload=$7
-    local args=(-h "$host" -p "$port" -q "$qos" -t "$topic" -m "$payload")
+    local args=(-h "$host" -p "$port" -q "$qos" -t "$topic" -s)
     [[ -z "$user" || "$user" == EDIT_ME ]] || args+=(-u "$user")
     [[ -z "$password" || "$password" == EDIT_ME ]] || args+=(-P "$password")
-    if ! mosquitto_pub "${args[@]}"; then
+    if ! printf '%s' "$payload" | mosquitto_pub "${args[@]}"; then
         echo "server-tools mqtt: publish failed topic=$topic" >&2
         return 1
     fi
@@ -197,17 +197,18 @@ mqtt_build_event() {
     ts_utc=$(date -u --iso-8601=seconds) || return 1
     ts_local=$(date --iso-8601=seconds)
     event_id="${hostname_short}-$(date +%s%N)-${BASHPID}-$RANDOM"
-    jq -cen --argjson details "$details_json" --argjson system "$system_json" \
+    jq -ces --argjson system "$system_json" \
         --arg event_id "$event_id" --arg git_branch "$git_branch" --arg device_id "$device_id" --arg timestamp_utc "$ts_utc" \
         --arg timestamp_local "$ts_local" --arg timezone_offset "$(date +%:z)" \
         --arg service "$service" --arg category "$category" --arg message "$message" \
         --argjson exit_code "$exit_code" "$_mqtt_db_filter"'
+        if length != 1 then error("details must be a single object") else .[0] end | . as $details |
         if ($details | type) != "object" then error("details must be an object") else
         {schema_version:2,event_id:$event_id,
          system:($system + {device_id:(if $device_id=="" then null else $device_id end),git_branch:(if $git_branch=="" then null else $git_branch end),timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
          service:{name:$service},
          details:($details + {category:$category,message:$message,exit_code:$exit_code})}
-        | project_db(3) | require_event_time | require_v3 end'
+        | project_db(3) | require_event_time | require_v3 end' <<< "$details_json"
 }
 
 # Stable component names are independent of their repository directory.
