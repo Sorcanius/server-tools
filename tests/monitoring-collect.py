@@ -15,6 +15,24 @@ class Collect(unittest.TestCase):
         self.assertEqual(c.pct(3, 4), 75)
         self.assertIsNone(c.pct(0, 0))
 
+    def test_lxcfs_capacity(self):
+        mounted = "1 0 0:42 /proc/meminfo /proc/meminfo rw - fuse.lxcfs lxcfs rw"
+        self.assertTrue(c.lxcfs_meminfo_mount(mounted))
+        self.assertFalse(c.lxcfs_meminfo_mount("1 0 0:42 / /proc rw - proc proc rw"))
+        self.assertFalse(c.lxcfs_meminfo_mount(mounted + "\n" + mounted))
+        info = {"MemTotal": 536870912, "SwapTotal": 0}
+        self.assertEqual(c.memory_capacity(None, None, info),
+                         (536870912, 0, "lxcfs", "lxcfs"))
+        self.assertEqual(c.memory_capacity(123, 456, info),
+                         (123, 456, "cgroup", "cgroup"))
+        self.assertEqual(c.memory_capacity(None, None, None), (None, None, None, None))
+
+    def test_failed_units(self):
+        self.assertEqual(c.failed_unit_names("example.timer not-found failed failed example\n"
+                                            "another.service loaded failed failed Another\n"),
+                         ["another.service", "example.timer"])
+        self.assertEqual(c.failed_unit_names(""), [])
+
     def test_network(self):
         rows = c.parse_net("header\nheader\n eth0: 123 2 3 4 0 0 0 0 567 6 7 8 0 0 0 0\n lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
         self.assertEqual(len(rows), 1)
