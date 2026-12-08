@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+import importlib.util
+from pathlib import Path
+import unittest
+
+path = Path(__file__).resolve().parents[1] / "lib/monitoring-collect.py"
+spec = importlib.util.spec_from_file_location("collect", path)
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+
+
+class Collect(unittest.TestCase):
+    def test_memory(self):
+        self.assertEqual(c.meminfo("MemTotal: 1024 kB\nMemAvailable: 256 kB\n")["MemTotal"], 1048576)
+        self.assertEqual(c.pct(3, 4), 75)
+        self.assertIsNone(c.pct(0, 0))
+
+    def test_network(self):
+        rows = c.parse_net("header\nheader\n eth0: 123 2 3 4 0 0 0 0 567 6 7 8 0 0 0 0\n lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["rx_bytes"], 123)
+        self.assertEqual(rows[0]["tx_drops"], 8)
+
+    def test_disk(self):
+        row = c.parse_disks("8 0 sda 1 0 3 4 5 0 7 8 9 10 11", {"sda"})[0]
+        self.assertEqual(row["read_bytes"], 1536)
+        self.assertEqual(row["write_bytes"], 3584)
+
+    def test_mount(self):
+        self.assertEqual(list(c.mounts(r"1 0 8:1 / /foo\040bar rw - ext4 /dev/sda rw", {"ext4"})),
+                         [("/foo bar", "ext4", "/dev/sda", False)])
+
+    def test_service(self):
+        for sub in ("running", "exited"):
+            self.assertIsNone(c.service_severity("active", "active", sub, "loaded"))
+        self.assertEqual(c.service_severity("active", "inactive", "dead", "loaded"), "error")
+        self.assertEqual(c.service_severity("inactive", "failed", "failed", "loaded"), "error")
+        self.assertIsNone(c.service_severity("inactive", "inactive", "dead", "loaded"))
+        self.assertEqual(c.service_severity("inactive", "active", "running", "loaded"), "warning")
+        self.assertEqual(c.service_severity("active", "activating", "start", "loaded"), "unknown")
+
+    def test_defaults(self):
+        d = c.cfg.effective(c.DEFAULTS.read_text())
+        self.assertEqual(c.json.loads(d["services"]), {})
+        self.assertEqual(c.json.loads(d["smart_devices"]), [])
+        self.assertIn("ext4", c.json.loads(d["filesystem_types"]))
+
+    def test_hardware_not_configured(self):
+        self.assertEqual(c.smart("system", {"smart_devices":"[]"}, {})[2], "not_configured")
+        self.assertEqual(c.raid("cgroup-v2-visible-root", {}, {})[2], "not_applicable")
+
+
+if __name__ == "__main__":
+    unittest.main()
