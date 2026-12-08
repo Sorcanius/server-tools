@@ -86,20 +86,21 @@ All eight services below add `scope`, `boot_id`, `collection_status`, `error_cod
 
 | Service | Additional SQL columns and types |
 | --- | --- |
-| monitoring-memory | ram_total_bytes, ram_available_bytes, ram_used_bytes, ram_free_bytes, ram_cache_bytes, ram_buffer_bytes, ram_current_bytes, swap_total_bytes, swap_used_bytes, swap_in_pages, swap_out_pages, oom_kill_count: bigint; memory_method: text; memory_psi: TEXT JSON object |
+| monitoring-memory | ram_total_bytes, ram_available_bytes, ram_used_bytes, ram_free_bytes, ram_cache_bytes, ram_buffer_bytes, ram_current_bytes, swap_total_bytes, swap_used_bytes, swap_in_pages, swap_out_pages, oom_kill_count: bigint; memory_method, ram_capacity_source, swap_capacity_source: text; memory_psi: TEXT JSON object |
 | monitoring-io | interfaces, block_io: TEXT JSON arrays; io_psi: TEXT JSON object |
 | monitoring-filesystem | filesystems: TEXT JSON array |
 | monitoring-services | services: TEXT JSON array |
-| monitoring-system | systemd_state: text; failed_units: integer; time_synchronized, reboot_required: boolean; uptime_s: bigint |
+| monitoring-system | systemd_state: text; failed_units: integer; failed_unit_names: TEXT JSON array of unit-name strings; time_synchronized, reboot_required: boolean; uptime_s: bigint |
 | monitoring-raid | arrays: TEXT JSON array |
 | monitoring-smart | disks: TEXT JSON array |
 | monitoring-inventory | cpu_model, virtualization, hardware_model: text; logical_cpus, page_size_bytes: integer |
 
 Inner structures, preserved as native objects in details:
 
-- memory_psi/io_psi: some/full objects with avg10/avg60/avg300 percentages and cumulative total microseconds. Memory byte fields are absolute quantities. Cgroup ram_used_bytes approximates working set (current minus inactive_file); available derived from finite visible limit, not host total; unlimited limits null. swap_in_pages/out_pages are host cumulative page counts only. oom_kill_count is cumulative process-kill count scoped to system or visible cgroup, not an active severity.
+- memory_psi/io_psi: some/full objects with avg10/avg60/avg300 percentages and cumulative total microseconds. Memory byte fields are absolute quantities. Cgroup ram_used_bytes approximates working set (current minus inactive_file); available estimated from the selected capacity. Prefer finite visible cgroup limits; if unavailable, accept MemTotal/SwapTotal only from an unambiguous separately mounted fuse.lxcfs /proc/meminfo. Capacity sources are cgroup, lxcfs, proc-meminfo or null; LXCFS capacity is a virtualized reported capacity, not proof of an enforced hard limit. Never use ordinary host meminfo as a container fallback. swap_in_pages/out_pages are host cumulative page counts only. oom_kill_count is cumulative process-kill count scoped to system or visible cgroup, not an active severity.
 - interfaces: name, mac, link_state, mtu (bytes), speed_mbit_s, addresses (list), rx_bytes/tx_bytes, rx_packets/tx_packets, rx_errors/tx_errors, rx_drops/tx_drops (cumulative). No loopback. block_io: name, major, minor, read_ops/write_ops, read_bytes/write_bytes, read_ms/write_ms, io_ms/weighted_io_ms (cumulative), in_flight (instantaneous); no host block counters from containers. Logical and physical layers can overlap; do not sum indiscriminately.
 - filesystems: mountpoint, fstype, source (omitted/null for known network types), read_only, status, total_bytes/used_bytes/available_bytes, inodes_total/inodes_used/inodes_available. Percentage uses used/(used+available), accounting for reserved blocks; thresholds are local. Virtual and network filesystems excluded by default.
+- failed_unit_names: sorted unique systemd unit names, including timers; null if query failed, empty array if no failed units. Each named failed unit gets an individual violation with target; central evaluation must deduplicate against configured service failures.
 - services: name, expected, active, sub, load, unit_file_state, result, pid, restarts, active_enter_monotonic_usec, status. Timestamp is monotonic, not UTC; derive elapsed only against a compatible monotonic clock. Service list explicitly configured. Unknown transient states are not confirmed healthy.
 - arrays: name, level, array_state, sync_action, degraded (missing members), raid_disks. Linux md only, no hardware-controller or ZFS health claim.
 - disks: device, status, passed, temperature_c, power_on_hours, reallocated/pending/uncorrectable (ATA raw attributes where available), nvme_critical_warning, media_errors. Explicitly configured devices only, no self-tests. Unknown/skipped not healthy. Vendor-dependent attribute semantics.
