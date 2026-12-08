@@ -70,6 +70,29 @@ def pct(used, total):
     return 100 * used / total if used is not None and total is not None and total > 0 else None
 
 
+def lxcfs_meminfo_mount(text):
+    """Only trust a separately mounted, explicitly virtualized meminfo."""
+    matches = []
+    for line in text.splitlines():
+        left, right = line.split(" - ", 1)
+        fields, fs = left.split(), right.split()
+        if fields[4] == "/proc/meminfo":
+            matches.append(fs[0] == "fuse.lxcfs")
+    # Ambiguous stacked mounts are not accepted.
+    return matches == [True]
+
+
+def memory_capacity(total, swap_total, virtual_meminfo):
+    ram_source = "cgroup" if total is not None else None
+    swap_source = "cgroup" if swap_total is not None else None
+    if virtual_meminfo is not None:
+        if total is None and virtual_meminfo.get("MemTotal", 0) > 0:
+            total, ram_source = virtual_meminfo["MemTotal"], "lxcfs"
+        if swap_total is None and virtual_meminfo.get("SwapTotal", -1) >= 0:
+            swap_total, swap_source = virtual_meminfo["SwapTotal"], "lxcfs"
+    return total, swap_total, ram_source, swap_source
+
+
 def memory(sc, settings, thresholds):
     if sc == "system":
         m = meminfo((PROC / "meminfo").read_text())
@@ -83,14 +106,20 @@ def memory(sc, settings, thresholds):
                  "swap_out_pages": vm.get("pswpout")}
         psi = optional(lambda: pressure(PROC / "pressure/memory"))
         method = "memavailable"
+        ram_source = swap_source = "proc-meminfo"
     elif sc == "cgroup-v2-visible-root":
         total = limit(CG / "memory.max")
         current = int((CG / "memory.current").read_text())
         m = pairs((CG / "memory.stat").read_text())
         # Approximation: inactive file cache is potentially reclaimable.
         used = max(0, current - m.get("inactive_file", 0))
-        available = max(0, total - used) if total is not None else None
         swap_total = optional(lambda: limit(CG / "memory.swap.max"))
+        virtual_meminfo = None
+        if (total is None or swap_total is None) and optional(
+                lambda: lxcfs_meminfo_mount((PROC / "self/mountinfo").read_text())):
+            virtual_meminfo = optional(lambda: meminfo((PROC / "meminfo").read_text()))
+        total, swap_total, ram_source, swap_source = memory_capacity(total, swap_total, virtual_meminfo)
+        available = max(0, total - used) if total is not None else None
         swap_used = optional(lambda: int((CG / "memory.swap.current").read_text()))
         oom = optional(lambda: pairs((CG / "memory.events").read_text())["oom_kill"])
         extra = {"ram_current_bytes": current, "ram_cache_bytes": m.get("file")}
@@ -101,7 +130,8 @@ def memory(sc, settings, thresholds):
     values = {"ram_used_percent": pct(used, total), "swap_used_percent": pct(swap_used, swap_total)}
     data = dict(ram_total_bytes=total, ram_available_bytes=available, ram_used_bytes=used,
                 swap_total_bytes=swap_total, swap_used_bytes=swap_used, oom_kill_count=oom,
-                memory_psi=psi, memory_method=method, **extra)
+                memory_psi=psi, memory_method=method, ram_capacity_source=ram_source,
+                swap_capacity_source=swap_source, **extra)
     return data, violations(values, thresholds), "ok" if total is not None and oom is not None else "partial"
 
 
@@ -247,20 +277,28 @@ def services(sc, settings, thresholds):
     return {"services": rows}, problems, "partial" if partial else "ok"
 
 
+def failed_unit_names(text):
+    return sorted({line.split()[0] for line in text.splitlines() if line.strip()})
+
+
 def system(sc, settings, thresholds):
     state = optional(lambda: cmd(["/usr/bin/systemctl", "is-system-running"], 2).stdout.strip())
-    failed = optional(lambda: cmd(["/usr/bin/systemctl", "--failed", "--no-legend", "--plain", "--no-pager"], 3))
-    count = len(failed.stdout.splitlines()) if failed is not None and failed.returncode == 0 else None
+    failed = optional(lambda: cmd(["/usr/bin/systemctl", "list-units", "--state=failed", "--no-legend", "--plain", "--no-pager", "--full"], 3))
+    names = failed_unit_names(failed.stdout) if failed is not None and failed.returncode == 0 else None
+    count = len(names) if names is not None else None
     ntp = None
     if sc == "system":
         res = optional(lambda: cmd(["/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"], 2))
         if res is not None and res.returncode == 0 and res.stdout.strip() in ("yes", "no"):
             ntp = res.stdout.strip() == "yes"
-    data = dict(systemd_state=state or None, failed_units=count, time_synchronized=ntp,
+    data = dict(systemd_state=state or None, failed_units=count, failed_unit_names=names, time_synchronized=ntp,
                 reboot_required=Path("/run/reboot-required").exists(),
                 uptime_s=optional(lambda: int(float((PROC / "uptime").read_text().split()[0]))))
     problems = []
-    if state == "degraded" or (count is not None and count > 0):
+    if names:
+        problems.extend(dict(metric="failed_units", target=name, severity="error", value="failed")
+                        for name in names)
+    elif state == "degraded":
         problems.append(dict(metric="failed_units", severity="error", value=count))
     if data["reboot_required"]:
         problems.append(dict(metric="reboot_required", severity="warning", value=True))
