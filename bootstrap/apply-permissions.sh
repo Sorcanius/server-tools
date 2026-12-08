@@ -77,6 +77,9 @@ for path in "${root_read[@]}"; do set_root_file 600 "$path"; done
 
 # Shared framework libraries/helpers: root owns them; server-tools may read/execute.
 set_group_file 640 "$account" "$repo/lib/mqtt.sh"
+set_group_file 640 "$account" "$repo/lib/output.sh"
+set_group_file 640 "$account" "$repo/lib/monitoring.py"
+set_group_file 640 "$account" "$repo/jobs/monitoring-cpu/collect.py"
 set_group_file 640 "$account" "$repo/lib/device-id.sh"
 set_group_file 640 "$account" "$repo/lib/config.py"
 set_group_file 640 "$account" "$repo/config/mqtt.env.example"
@@ -148,6 +151,9 @@ verify_dir_mode() {
 for path in "${root_exec[@]}"; do verify_file_mode root root 755 "$path"; done
 for path in "${root_read[@]}"; do verify_file_mode root root 600 "$path"; done
 verify_file_mode root "$account" 640 "$repo/lib/mqtt.sh"
+verify_file_mode root "$account" 640 "$repo/lib/output.sh"
+verify_file_mode root "$account" 640 "$repo/lib/monitoring.py"
+verify_file_mode root "$account" 640 "$repo/jobs/monitoring-cpu/collect.py"
 verify_file_mode root "$account" 640 "$repo/lib/device-id.sh"
 verify_file_mode root "$account" 640 "$repo/lib/config.py"
 verify_file_mode root "$account" 640 "$repo/config/mqtt.env.example"
