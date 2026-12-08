@@ -61,3 +61,12 @@ Fachliche Projekte, Tools, Jobs und Services bleiben getrennt.
 - [ ] Empfänger-/Dashboard-Auswertung zunächst anhand tatsächlich vorhandener Meldungen möglich; textbasierte Klassifikation als Übergangslösung kennzeichnen. Ein ausgelöster Restart ist kein Nachweis der Betriebsbereitschaft; ein erfolgreich beendeter APT-Lauf ist kein Nachweis installierter Paketupdates.
 
 Status: Entwicklungsaufgabe, keine Änderung des aktuellen MQTT-/DB-Vertrags und keine Implementierung der Aktionsfelder erfolgt.
+
+## Geplant – austauschbare Datentransporte (nachgelagert)
+
+- [ ] Einheitliche transportunabhängige Ausgabeschnittstelle für Jobs, Services, Projekte und Tools entwerfen; bestehende Ereignisidentität, Zeitstempel und versionierten Datenvertrag erhalten.
+- [ ] MQTT als Standardtransport und vorerst einzigen produktiven Transport beibehalten; bestehende Sender und Empfänger kompatibel halten.
+- [ ] Optionale Transportmodule für PostgreSQL, HTTP/API und lokale JSON-Ausgabe bei konkretem Bedarf entwickeln. Transportwahl lokal konfigurierbar machen; keine zusätzlichen Pflichtabhängigkeiten für MQTT-Betreiber.
+- [ ] Sicherheitsmodell, Fehlerbehandlung, Zustellbestätigung, Wiederholungen, Duplikate und transportübergreifende Contract-Tests vor Implementierung spezifizieren.
+
+Status: zurückgestellte Entwicklungsaufgabe, nicht Bestandteil der aktuellen Monitoring-Erweiterung. Keine Transportimplementierung oder Änderung des bestehenden Vertrags.
