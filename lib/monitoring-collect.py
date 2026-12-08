@@ -19,6 +19,10 @@ PROC = Path("/proc")
 CG = Path("/sys/fs/cgroup")
 LOCAL = Path("/etc/server-tools/jobs")
 DEFAULTS = ROOT / "config/monitoring.conf"
+class ConfigurationError(ValueError):
+    pass
+
+
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "sshfs", "fuse.sshfs", "ceph", "9p"}
 
 
@@ -169,7 +173,7 @@ def mounts(text, types):
 def filesystem(sc, settings, thresholds):
     types = json.loads(settings["filesystem_types"])
     if not isinstance(types, list) or not all(isinstance(t, str) and re.fullmatch(r"[a-zA-Z0-9._-]+", t) for t in types):
-        raise ValueError("Invalid filesystem_types")
+        raise ConfigurationError("Invalid filesystem_types")
     rows, problems, partial = [], [], False
     for target, fstype, source, readonly in mounts((PROC / "self/mountinfo").read_text(), set(types)):
         # No source paths for network filesystems (may contain credentials).
@@ -212,7 +216,7 @@ def services(sc, settings, thresholds):
         not re.fullmatch(r"[A-Za-z0-9_.@:\\-]+\.service", k) or k.startswith("-") or v not in ("active", "inactive")
         for k, v in units.items()
     ):
-        raise ValueError("Invalid services")
+        raise ConfigurationError("Invalid services")
     if not units:
         return {"services": []}, [], "not_configured"
     props = "Id,LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,Result,ActiveEnterTimestampMonotonic"
@@ -287,7 +291,7 @@ def smart(sc, settings, thresholds):
         not isinstance(d, str) or not re.fullmatch(r"/dev/[A-Za-z0-9_.+:/-]+", d) or ".." in d.split("/")
         for d in devices
     ):
-        raise ValueError("Invalid smart_devices")
+        raise ConfigurationError("Invalid smart_devices")
     if not devices:
         return {"disks": []}, [], "not_configured"
     binary = shutil.which("smartctl")
@@ -335,7 +339,7 @@ def inventory(sc, settings, thresholds):
             if line.split(":", 1)[0].strip() in ("model name", "Hardware") and ":" in line:
                 cpu_model = line.split(":", 1)[1].strip()
                 break
-    data = dict(cpu_model=cpu_model, logical_cpus=os.cpu_count(),
+    data = dict(cpu_model=cpu_model, logical_cpus=len(os.sched_getaffinity(0)),
                 page_size_bytes=os.sysconf("SC_PAGE_SIZE"),
                 virtualization=optional(lambda: cmd(["/usr/bin/systemd-detect-virt"], 1).stdout.strip()))
     if sc == "system":
@@ -367,6 +371,9 @@ def main():
     sc = optional(scope) or "unknown"
     try:
         data, problems, status = COLLECTORS[name](sc, settings, thresholds)
+    except (ConfigurationError, json.JSONDecodeError):
+        print(json.dumps({"collection_status":"unknown","category":"error","error_code":"CONFIG_INVALID_VALUE"}))
+        return 2
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         data, problems, status = {}, [], "unknown"
     data.update(scope=sc, boot_id=optional(lambda: (PROC / "sys/kernel/random/boot_id").read_text().strip()),
