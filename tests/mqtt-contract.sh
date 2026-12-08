@@ -75,6 +75,8 @@ check monitoring-services info 0 '{"scope":"system","interval_seconds":60,"viola
 check monitoring-raid info 0 '{"scope":"system","interval_seconds":60,"violations":[],"arrays":[]}' ' .db.interval_s == 60 and (.db.violations | fromjson) == [] and (.db.arrays | fromjson) == .details.arrays '
 check monitoring-smart info 0 '{"scope":"system","interval_seconds":60,"violations":[],"disks":null}' ' .db.interval_s == 60 and (.db.violations | fromjson) == [] and .db.disks == null '
 check monitoring-memory info 0 '{"oom_kill_count":4,"ram_total_bytes":25769803776}' '.db.oom_kill_count == 4 and .db.ram_total_bytes == 25769803776'
+check monitoring-memory info 0 '{"ram_capacity_source":"lxcfs","swap_capacity_source":"cgroup"}' '.db.ram_capacity_source == "lxcfs" and .db.swap_capacity_source == "cgroup"'
+check monitoring-system error 0 '{"failed_units":1,"failed_unit_names":["example.timer"],"violations":[{"metric":"failed_units","target":"example.timer","severity":"error","value":"failed"}]}' '.db.failed_units == 1 and (.db.failed_unit_names | fromjson) == ["example.timer"] and (.db.violations | fromjson) == .details.violations'
 check monitoring-system warning 0 '{"reboot_required":true,"failed_units":0}' '.db.reboot_required == true and .db.failed_units == 0'
 check monitoring-inventory info 0 '{"logical_cpus":2,"cpu_model":null}' '.db.logical_cpus == 2 and .db.cpu_model == null'
 
