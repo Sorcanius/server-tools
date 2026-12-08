@@ -73,6 +73,12 @@ Die Quelle ist jeweils `details.<Quellfeld>`. Gleiche Namen bleiben unverändert
 
 `uptime_seconds` → `uptime_s`, `server_tools_commit` → `git_commit`, `interval_seconds` → `interval_s`.
 
+### monitoring-cpu
+
+`scope`, `boot_id`, `collection_status`, `error_code` (text); `cpu_capacity_cores`, `sample_duration_s`, `cpu_usage_percent` → `cpu_usage_pct`, `cpu_iowait_percent` → `cpu_iowait_pct`, `cpu_steal_percent` → `cpu_steal_pct`, `load_1m`, `load_5m`, `load_15m` (double precision); `cpu_usage_usec` (bigint, cumulative cgroup CPU microseconds); `interval_seconds` → `interval_s` (integer or null).
+
+`cpu_ticks` (object of cumulative user/nice/system/idle/iowait/irq/softirq/steal ticks, guest already included), `cpu_psi` (object keyed by some/full, avg10/60/300 percent and total microseconds), `violations` (array of metric, severity, value objects; preserves the device evaluation, not the threshold configuration) are JSON strings / SQL TEXT in V3. Local short-sample percentages cannot be reconstructed exactly from sparse cumulative snapshots and are retained. Effective thresholds stay in details only. Scope `system` or `cgroup-v2-visible-root`; null/unknown for unavailable observations. Container host-wide load/iowait/steal are not substituted. `category` is the maximum reported local severity; `exit_code=0` means observation produced, not that the observed system is healthy. Central scope validation, resets and rolling analysis are separate. No DDL.
+
 ### pv-forecast
 
 `forecast_id`, `generated_at_utc`, `forecast_date`, `provider`, `model_version`, `intervals`, `energy_wh`, `peak_w`, `peak_start_utc`, `complete_day`, `error_code`, `config_parameter`, `config_file`, `config_line`, `expected`, `action`.
