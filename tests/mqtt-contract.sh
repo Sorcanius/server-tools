@@ -64,6 +64,7 @@ check() {
 )
 check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
  '.db.uptime_s == 123 and .db.interval_s == 300 and .db.git_commit == "abc" and (.db | length) == 20 and .details.future.x == 1 and (.db | has("future") | not)'
+check monitoring-cpu warning 0 '{"scope":"system","cpu_usage_percent":95,"cpu_ticks":{"user":123},"cpu_psi":null,"violations":[{"metric":"cpu_usage_percent","severity":"warning","value":95}],"effective_thresholds":{"cpu_usage_percent":{"warning":90}},"interval_seconds":60}' ' .db.cpu_usage_pct == 95 and .db.interval_s == 60 and (.db.cpu_ticks | fromjson) == .details.cpu_ticks and .db.cpu_psi == null and (.db.violations | fromjson) == .details.violations and (.db | has("effective_thresholds") | not)'
 check heartbeat heartbeat 0 '{"interval_seconds":600}' '.details.interval_seconds == 600 and .db.interval_s == 600'
 check heartbeat heartbeat 0 '{"interval_seconds":null}' '(.db | has("interval_s")) and .db.interval_s == null'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'
