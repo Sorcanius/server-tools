@@ -36,5 +36,22 @@ The collector reads aggregate /proc/stat for non-container systems, or the visib
 ## Progress
 
 - [x] Output facade and unchanged heartbeat; offline and live integration verified by operator.
-- [ ] CPU collector and contract, offline tests and development opt-in integration.
+- [x] CPU collector, offline contracts and development MQTT/SQL integration verified by operator; SQL types manually corrected.
+- [ ] Standard collectors implemented; combined development offline/live acceptance pending.
 - [ ] Remaining collectors, performance, PVE and central evaluation/dashboard.
+
+## Standard collector rollout
+
+The eight additional standard jobs use `lib/monitoring-collect.py` and the shared output runner. Enable the monitoring group locally; per-job overrides remain available. On an already enabled development device the new scheduled jobs become eligible immediately after sync. For controlled testing disable the group before sync, then enable after offline checks.
+
+The dispatcher reconciles `/etc/server-tools/jobs/monitoring.conf` (root:server-tools 0640). Example active overrides (JSON as a literal single-quoted string):
+
+```ini
+services='{"cron.service":"active"}'
+smart_devices='[]'
+filesystem_types='["ext4","xfs","btrfs","zfs"]'
+```
+
+By default no services or SMART devices are selected; filesystems include common local types and overlay, not network mounts. Explicitly configure canonical systemd unit names; aliases may not match the returned Id. SMART requires smartmontools installed by the operator and a non-container device with explicitly selected block-device paths. The root SMART job does not auto-scan, start self-tests, install packages or modify disks. Standby skip relies on supported smartctl/device interfaces; verify actual no-wakeup behavior before enabling on sleeping disks. Software RAID currently covers Linux md only. ZFS pool and hardware controller health remain extensions. Filesystem command timeout 2s per mount; scheduler provides overall timeout. No service restarts or other repair actions.
+
+Offline: python3 -B tests/monitoring-collect.py; python3 -B tests/monitoring-cpu.py; bash tests/mqtt-contract.sh; bash tests/output-contract.sh. Initial SQL tables are validated and manually adjusted against the contract; automatic type inference improvement, retention and compression deferred. Complete performance measurements and cross-platform validation after feature integration. PVE monitoring and central error/OOM history analysis are separate next stages. Current inventory is deliberately minimal.
