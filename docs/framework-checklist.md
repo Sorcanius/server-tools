@@ -64,9 +64,13 @@ Status: Entwicklungsaufgabe, keine Änderung des aktuellen MQTT-/DB-Vertrags und
 
 ## Geplant – austauschbare Datentransporte (nachgelagert)
 
-- [ ] Einheitliche transportunabhängige Ausgabeschnittstelle für Jobs, Services, Projekte und Tools entwerfen; bestehende Ereignisidentität, Zeitstempel und versionierten Datenvertrag erhalten.
+- [x] Erste transportunabhängige Ausgabeschnittstelle für Jobs, Services, Projekte und Tools implementiert und mit unverändertem Heartbeat getestet; bestehende Ereignisidentität, Zeitstempel und versionierten Datenvertrag erhalten.
 - [ ] MQTT als Standardtransport und vorerst einzigen produktiven Transport beibehalten; bestehende Sender und Empfänger kompatibel halten.
 - [ ] Optionale Transportmodule für PostgreSQL, HTTP/API und lokale JSON-Ausgabe bei konkretem Bedarf entwickeln. Transportwahl lokal konfigurierbar machen; keine zusätzlichen Pflichtabhängigkeiten für MQTT-Betreiber.
 - [ ] Sicherheitsmodell, Fehlerbehandlung, Zustellbestätigung, Wiederholungen, Duplikate und transportübergreifende Contract-Tests vor Implementierung spezifizieren.
 
-Status: zurückgestellte Entwicklungsaufgabe, nicht Bestandteil der aktuellen Monitoring-Erweiterung. Keine Transportimplementierung oder Änderung des bestehenden Vertrags.
+Status: erste Output-Fassade mit MQTT-Backend implementiert und Offline-/Heartbeat-Live-Test auf development erfolgreich. Weitere Transporte und vollständige interne Aufteilung zurückgestellt. Bestehender Vertrag bleibt erhalten.
+
+## Monitoring
+
+Architektur, Intervalle, Auswertungsregeln, Performanceziele und offene Tests: [Monitoring](monitoring.md). CPU als erste Komponente; weitere Jobs erst nach Implementierung registrieren. Datenbankoptimierung zurückgestellt.
