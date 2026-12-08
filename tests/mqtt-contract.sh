@@ -68,6 +68,16 @@ check monitoring-cpu warning 0 '{"scope":"system","cpu_usage_percent":95,"cpu_ti
 check heartbeat heartbeat 0 '{"interval_seconds":600}' '.details.interval_seconds == 600 and .db.interval_s == 600'
 check heartbeat heartbeat 0 '{"interval_seconds":null}' '(.db | has("interval_s")) and .db.interval_s == null'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'
+check monitoring-memory info 0 '{"scope":"system","interval_seconds":60,"violations":[],"memory_psi":{"some":{"total":4491596485}}}' ' .db.interval_s == 60 and (.db.violations | fromjson) == [] and (.db.memory_psi | fromjson) == .details.memory_psi '
+check monitoring-io info 0 '{"scope":"system","interval_seconds":60,"violations":[],"interfaces":[{"name":"eth0","rx_bytes":18364697508}]}' ' .db.interval_s == 60 and (.db.violations | fromjson) == [] and (.db.interfaces | fromjson) == .details.interfaces '
+check monitoring-filesystem info 0 '{"scope":"system","interval_seconds":60,"violations":[],"filesystems":[{"mountpoint":"/","used_bytes":18364697508}]}' ' .db.interval_s == 60 and (.db.violations | fromjson) == [] and (.db.filesystems | fromjson) == .details.filesystems '
+check monitoring-services info 0 '{"scope":"system","interval_seconds":60,"violations":[],"services":[{"name":"test.service","expected":"active"}]}' ' .db.interval_s == 60 and (.db.violations | fromjson) == [] and (.db.services | fromjson) == .details.services '
+check monitoring-raid info 0 '{"scope":"system","interval_seconds":60,"violations":[],"arrays":[]}' ' .db.interval_s == 60 and (.db.violations | fromjson) == [] and (.db.arrays | fromjson) == .details.arrays '
+check monitoring-smart info 0 '{"scope":"system","interval_seconds":60,"violations":[],"disks":null}' ' .db.interval_s == 60 and (.db.violations | fromjson) == [] and .db.disks == null '
+check monitoring-memory info 0 '{"oom_kill_count":4,"ram_total_bytes":25769803776}' '.db.oom_kill_count == 4 and .db.ram_total_bytes == 25769803776'
+check monitoring-system warning 0 '{"reboot_required":true,"failed_units":0}' '.db.reboot_required == true and .db.failed_units == 0'
+check monitoring-inventory info 0 '{"logical_cpus":2,"cpu_model":null}' '.db.logical_cpus == 2 and .db.cpu_model == null'
+
 check pv-forecast info 0 '{"forecast_id":"test","generated_at_utc":"2026-01-01T00:00:00+00:00","forecast_date":"2026-01-01","intervals":[{"power_w":100,"energy_wh":25}],"energy_wh":25,"peak_w":100,"complete_day":false,"latitude":12}' '(.db.intervals | type) == "string" and (.db.intervals | fromjson) == .details.intervals and .details.intervals[0].energy_wh == 25 and .db.energy_wh == 25 and .db.complete_day == false and (.db | has("latitude") | not)'
 # Diagnostic fields travel through the existing intervals mapping without new columns.
 check pv-forecast info 0 '{"intervals":[{"sun_azimuth_deg":180,"sun_elevation_deg":12,"orientations":[{"orientation_index":1,"gti_w_m2":250}]}]}' '(.db.intervals | fromjson) == .details.intervals and .details.intervals[0].orientations[0].gti_w_m2 == 250'
