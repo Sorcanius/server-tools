@@ -107,6 +107,21 @@ Inner structures, preserved as native objects in details:
 - Inventory: CPU count reflects current process affinity, not an effective quota; CPU capacity from CPU collector. Hardware model and CPU model only on non-containers, where visible.
 
 
+### Proxmox monitoring
+
+Both services use `scope`, `cluster_id`, `cluster_name`, `collection_status`, `error_code` (TEXT), `quorate` (boolean or null), `interval_seconds` → `interval_s` (integer), `component_status` (JSON object encoded as TEXT), `violations` (JSON array encoded as TEXT). Observer identity stays in the common device_id; it is not the monitored cluster or guest identity.
+
+| Service | Additional SQL columns |
+| --- | --- |
+| monitoring-proxmox | nodes, guests, ha, tasks (TEXT JSON arrays); ceph (TEXT JSON object); tasks_truncated (boolean) |
+| monitoring-proxmox-storage | storages, backup_jobs, replication (TEXT JSON arrays) |
+
+- Nodes and guests: PVE resource field names retained (cpu fractional utilization 0–1, maxcpu logical CPUs, mem/maxmem/memhost and disk/maxdisk in bytes, cumulative diskread/diskwrite/netin/netout bytes, uptime seconds). PVE guest disk values are not guest-filesystem measurements. VMID is cluster-scoped; optional PVE uid is not the server-tools UUID. Guest placement is snapshot data, not proof of a migration task.
+- HA uses request_state, state, crm_state, sid and node. Removed-node LRM records are excluded using authoritative membership. No assumed desired state for unmanaged guests.
+- Tasks: upid, task_node (executing node, not necessarily source/target), task_type, guest_id (string or null), start_epoch_s/end_epoch_s (Unix seconds), outcome (running/ok/error/unknown). Filter migration, replication, backup and selected lifecycle tasks, latest 100 unique observations in seven days plus running tasks; tasks_truncated signals overflow. No source/target invention, no claim of complete archival coverage. Central dedup by cluster_id and UPID; historical task failure is not a current device fault.
+- Ceph: fsid, health, checks (code, severity, muted, count, osd_ids), osds (id, name, status, device_class, reweight, node, commit_latency_ms, apply_latency_ms), osdmap, pgmap, quorum_names. PG byte and rate counters retain Ceph native units (bytes and bytes/sec). No raw manager module configuration. Violations contain metric, target, severity, value and node (nullable), so an observer is not automatically the affected node; dedup by cluster, metric, target, value/check code, node. Unknown/partial component data cannot clear existing incidents. Muted Ceph checks remain in data, not active violations.
+- Storage: storage/node/status/shared/plugintype/disk/maxdisk/content, disk and maxdisk bytes; shared capacity must not be summed per node. Backup and replication arrays describe configuration, not guest-level backup success. No job modifications or DDL.
+
 ### pv-forecast
 
 `forecast_id`, `generated_at_utc`, `forecast_date`, `provider`, `model_version`, `intervals`, `energy_wh`, `peak_w`, `peak_start_utc`, `complete_day`, `error_code`, `config_parameter`, `config_file`, `config_line`, `expected`, `action`.
