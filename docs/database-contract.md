@@ -79,6 +79,33 @@ Die Quelle ist jeweils `details.<Quellfeld>`. Gleiche Namen bleiben unverändert
 
 `cpu_ticks` (object of cumulative user/nice/system/idle/iowait/irq/softirq/steal ticks, guest already included), `cpu_psi` (object keyed by some/full, avg10/60/300 percent and total microseconds), `violations` (array of metric, severity, value objects; preserves the device evaluation, not the threshold configuration) are JSON strings / SQL TEXT in V3. Local short-sample percentages cannot be reconstructed exactly from sparse cumulative snapshots and are retained. Effective thresholds stay in details only. Scope `system` or `cgroup-v2-visible-root`; null/unknown for unavailable observations. Container host-wide load/iowait/steal are not substituted. `category` is the maximum reported local severity; `exit_code=0` means observation produced, not that the observed system is healthy. Central scope validation, resets and rolling analysis are separate. No DDL.
 
+
+### Standard monitoring (additional services)
+
+All eight services below add `scope`, `boot_id`, `collection_status`, `error_code` (text), `interval_seconds` → `interval_s` (integer), and `violations` (JSON array encoded as TEXT, items metric/severity/value and optional target). Collection statuses: ok, partial, unknown, not_applicable, not_configured. Missing and partial data must not clear existing issues. `info` is a successfully produced observation, not a universal health assertion. No automatic DDL. SQL receiver creates initial tables; operator verifies the types manually.
+
+| Service | Additional SQL columns and types |
+| --- | --- |
+| monitoring-memory | ram_total_bytes, ram_available_bytes, ram_used_bytes, ram_free_bytes, ram_cache_bytes, ram_buffer_bytes, ram_current_bytes, swap_total_bytes, swap_used_bytes, swap_in_pages, swap_out_pages, oom_kill_count: bigint; memory_method: text; memory_psi: TEXT JSON object |
+| monitoring-io | interfaces, block_io: TEXT JSON arrays; io_psi: TEXT JSON object |
+| monitoring-filesystem | filesystems: TEXT JSON array |
+| monitoring-services | services: TEXT JSON array |
+| monitoring-system | systemd_state: text; failed_units: integer; time_synchronized, reboot_required: boolean; uptime_s: bigint |
+| monitoring-raid | arrays: TEXT JSON array |
+| monitoring-smart | disks: TEXT JSON array |
+| monitoring-inventory | cpu_model, virtualization, hardware_model: text; logical_cpus, page_size_bytes: integer |
+
+Inner structures, preserved as native objects in details:
+
+- memory_psi/io_psi: some/full objects with avg10/avg60/avg300 percentages and cumulative total microseconds. Memory byte fields are absolute quantities. Cgroup ram_used_bytes approximates working set (current minus inactive_file); available derived from finite visible limit, not host total; unlimited limits null. swap_in_pages/out_pages are host cumulative page counts only. oom_kill_count is cumulative process-kill count scoped to system or visible cgroup, not an active severity.
+- interfaces: name, mac, link_state, mtu (bytes), speed_mbit_s, addresses (list), rx_bytes/tx_bytes, rx_packets/tx_packets, rx_errors/tx_errors, rx_drops/tx_drops (cumulative). No loopback. block_io: name, major, minor, read_ops/write_ops, read_bytes/write_bytes, read_ms/write_ms, io_ms/weighted_io_ms (cumulative), in_flight (instantaneous); no host block counters from containers. Logical and physical layers can overlap; do not sum indiscriminately.
+- filesystems: mountpoint, fstype, source (omitted/null for known network types), read_only, status, total_bytes/used_bytes/available_bytes, inodes_total/inodes_used/inodes_available. Percentage uses used/(used+available), accounting for reserved blocks; thresholds are local. Virtual and network filesystems excluded by default.
+- services: name, expected, active, sub, load, unit_file_state, result, pid, restarts, active_enter_monotonic_usec, status. Timestamp is monotonic, not UTC; derive elapsed only against a compatible monotonic clock. Service list explicitly configured. Unknown transient states are not confirmed healthy.
+- arrays: name, level, array_state, sync_action, degraded (missing members), raid_disks. Linux md only, no hardware-controller or ZFS health claim.
+- disks: device, status, passed, temperature_c, power_on_hours, reallocated/pending/uncorrectable (ATA raw attributes where available), nvme_critical_warning, media_errors. Explicitly configured devices only, no self-tests. Unknown/skipped not healthy. Vendor-dependent attribute semantics.
+- Inventory: CPU count reflects current process affinity, not an effective quota; CPU capacity from CPU collector. Hardware model and CPU model only on non-containers, where visible.
+
+
 ### pv-forecast
 
 `forecast_id`, `generated_at_utc`, `forecast_date`, `provider`, `model_version`, `intervals`, `energy_wh`, `peak_w`, `peak_start_utc`, `complete_day`, `error_code`, `config_parameter`, `config_file`, `config_line`, `expected`, `action`.
