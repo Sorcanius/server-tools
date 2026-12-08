@@ -1,7 +1,6 @@
 # system-monitor configuration
 
-Preparation for the periodic system-monitor job. This commit supplies the
-configuration lifecycle, not the metrics collector or scheduler registration.
+Shared threshold configuration for the independent monitoring jobs. The first consumer is monitoring-cpu; see ../../docs/monitoring.md.
 
 - Central defaults: `/opt/server-tools/config/system-monitor-thresholds.conf`.
 - Local overrides: `/etc/server-tools/jobs/system-monitor.conf`.
@@ -13,7 +12,7 @@ configuration lifecycle, not the metrics collector or scheduler registration.
 - Unknown active keys, duplicate assignments, invalid numbers and thresholds
   not increasing by severity are rejected when reading effective settings.
 - Root owns the local directory (0750) and file (0640), group server-tools.
-- The collector will call the helper each run and include effective thresholds
+- Collectors call the helper each run and include effective thresholds
   in MQTT details, never in the database allowlist.
 
 Inspect effective configuration:
