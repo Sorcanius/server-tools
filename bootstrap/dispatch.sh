@@ -90,6 +90,12 @@ if ! /usr/bin/python3 -I -B "$repo/lib/system-monitor-config.py" sync; then
     echo "server-tools: system-monitor configuration sync failed" >&2
 fi
 
+# The previous monitoring threshold sync provisions the trusted jobs directory.
+if ! /usr/bin/python3 -I -B "$repo/lib/config.py" sync \
+    --defaults "$repo/config/monitoring.conf" \
+    --local /etc/server-tools/jobs/monitoring.conf --gid "$(getent group server-tools | cut -d: -f3)" --mode 640; then
+    echo "server-tools: monitoring configuration sync failed" >&2
+fi
 # Optional PV configuration is managed with the common configuration lifecycle.
 if ! /usr/bin/python3 -I -B "$repo/jobs/pv-forecast/forecast.py" sync; then
     echo "server-tools: pv-forecast configuration sync failed" >&2
