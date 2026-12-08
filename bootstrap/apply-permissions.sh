@@ -58,6 +58,8 @@ root_exec=(
     "$repo/projects/project-zomboid/tools/shutdown.sh"
     "$repo/tools/pi-usb-disk-check/pi-usb-disk-check.sh"
     "$repo/jobs/monitoring-smart/run.sh"
+    "$repo/jobs/monitoring-proxmox/run.sh"
+    "$repo/jobs/monitoring-proxmox-storage/run.sh"
     "$repo/tools/legacy-check/legacy-check.sh"
     "$repo/tools/legacy-check/legacy-check.py"
 )
@@ -65,6 +67,7 @@ for path in "${root_exec[@]}"; do set_root_file 755 "$path"; done
 
 # Root-only data/configuration consumed by privileged framework code.
 root_read=(
+    "$repo/jobs/monitoring-proxmox/collect.py"
     "$repo/config/base-packages.conf"
     "$repo/config/jobs.conf"
     "$repo/config/sync.conf"
