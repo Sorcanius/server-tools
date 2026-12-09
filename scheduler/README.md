@@ -56,39 +56,36 @@ Soll-Entwurf, noch nicht implementiert oder aktiviert. Ziele: Lastspitzen auf Ge
 
 Zwei zentrale Default-Parameter mit gültigen lokalen Overrides (vorgesehene Scheduler-Konfiguration). Nutzerentscheidung: verständliche Erläuterungen direkt in der zentralen Konfigurationsvorlage und bei der erstmaligen Erstellung/Ergänzung der verwalteten lokalen Konfiguration übernehmen; bestehende Kommentare und aktive Werte nach Konfigurationsstandard erhalten.
 
-```ini
-# Asymptotische Obergrenze der Startverzögerung in Sekunden.
-# Höherer Wert = längere mögliche Verzögerungen.
-# Niedrigerer Wert = kürzere mögliche Verzögerungen.
-# 0 deaktiviert die automatische Startverzögerung.
-asymptotic_time_limit=3600
+Nutzerentscheidung (2026-12-09): vereinfachte Parametrisierung ersetzt den bisherigen Entwurf mit damping_factor und separater 50%-Korrektur. Konfigurationsvorlage mit verständlichen englischen Kommentaren:
 
-# Dämpfungsfaktor in Sekunden.
-# Höherer Wert = kürzere Verzögerungen.
-# Niedrigerer Wert = längere Verzögerungen.
+```ini
+# Upper asymptotic limit of the start delay in seconds.
+# Increase for longer delays.
+# Decrease for shorter delays.
+# 0 disables automatic delays.
+asymptotic_time_limit=7200
+
+# Damping multiplier (minimum: 1).
+# Increase for shorter delays.
+# Decrease for longer delays.
+# Effective damping in seconds = asymptotic_time_limit * damping_multiplier.
 #
-# Verhältnis des Jobintervalls zur effektiven Dämpfung:
-# 1/3 der Dämpfung: 25 % der Obergrenze
-# 1   der Dämpfung: 50 % der Obergrenze
-# 3   der Dämpfung: 75 % der Obergrenze
-# 9   der Dämpfung: 90 % der Obergrenze
-#
-# Die effektive Dämpfung beträgt mindestens das
-# Doppelte der asymptotischen Obergrenze.
-# Dadurch bleibt die automatische Verzögerung
-# auf maximal 50 % des Jobintervalls begrenzt.
-damping_factor=9000
+# Maximum delay relative to the job interval (upper bound):
+# Multiplier 1: up to 100%
+# Multiplier 2: up to 50%
+# Multiplier 3: up to 33.3%
+# Multiplier 4: up to 25%
+# The actual percentage decreases for longer job intervals.
+damping_multiplier=3
 ```
 
-Die Prozentangaben beziehen sich auf die berechnete maximale Verzögerung vor Abrundung, nicht auf den tatsächlichen Startoffset. Die genannten Verhältnisse gelten für die effektive Dämpfung nach Korrektur. Keine mathematischen Kenntnisse oder manuelle Formeleingabe im Konfigurationsfile nötig.
-
-Für das nominelle Intervall T in Sekunden, die asymptotische Obergrenze A und die Dämpfung D gilt die vereinbarte Sättigungsfunktion. Auslegung der zuvor vorgeschlagenen 50%-Grenze: effektives D = max(D, 2*A); J(T) = floor(A*T/(D_eff+T)). A und D sind frei wählbare positive ganzzahlige Sekunden; ungültige Datentypen, nichtpositive D oder negative A sind Fehler. A=0 kann die automatische Verzögerung deaktivieren; eine individuelle 0 bleibt der explizite Job-Opt-out. Bei gültigen, aber zu kleinen D nur die effektive Dämpfung erhöhen, A unverändert lassen. Keine automatische Umschreibung der lokalen Datei; effektive Werte und Korrektur transparent in Status/Diagnose ausgeben. Die konkrete Validierung der Null-Grenzfälle und numerische Obergrenzen in Implementierung und Tests absichern. J ist obere Grenze, nicht die tatsächliche Verzögerung. Mit Defaults: T=60 -> floor(23,84)=23 s; T=300 -> 116 s; T=1800 -> 600 s; T=86400 -> 3260 s. J wächst monoton, bleibt unter A und höchstens T/2. Kein Float-Overflow oder Rundungsüberschreiten; ganzzahlige Berechnung möglich.
+Für das nominelle Intervall T > 0 in Sekunden, die asymptotische Obergrenze A >= 0 in Sekunden und den dimensionslosen Multiplikator M >= 1 gilt D = A*M und J(T) = floor(A*T/(A*M+T)). A=0 deaktiviert die automatische Verzögerung. J ist obere Grenze, nicht der tatsächliche Startoffset. Für A > 0 liegt J vor Abrundung stets unter A und unter T/M; der relative Anteil sinkt mit T. Die frühere 50%-Grenze gilt bei M >= 2, nicht allgemein bei M >= 1. Keine zusätzliche versteckte Begrenzung auf 50%. Auslegung: M < 1 oder nichtnumerische/negative/ungültige Werte als Konfigurationsfehler behandeln; gültige lokale Werte nicht überschreiben. Zulässige numerische Präzision und Implementierungsgrenzen noch festlegen und testen. Kein Float-Overflow oder Rundungsüberschreiten. Mit Defaults: T=60 -> 19 s; T=300 -> 98 s; T=1800 -> 553 s; T=3600 -> 1028 s; T=86400 -> 5760 s. 
 
 ### Verbindliche Standard-/Override-Regel (präzisiert 2026-12-09)
 
-Die Funktion gilt als gemeinsamer Standard für **alle** Jobs ohne aktiven lokalen Delay-Override. Sämtliche zentralen numerischen jobbezogenen Verzögerungsdefaults entfallen bei der Implementierung, ausdrücklich auch Debian-Update (bisher 7200 s) und Mount-Check (bisher 300 s). Keine zentrale Sonderbehandlung für einzelne Jobs. Nominale Cron-Pläne, Gruppen und Timeouts bleiben davon unberührt. Ein täglicher Debian-Update-Job um 04:00 hat mit den neuen allgemeinen Defaults eine maximale Verzögerung von 3260 s (54 min 20 s), statt zwei Stunden.
+Die Funktion gilt als gemeinsamer Standard für **alle** Jobs ohne aktiven lokalen Delay-Override. Sämtliche zentralen numerischen jobbezogenen Verzögerungsdefaults entfallen bei der Implementierung, ausdrücklich auch Debian-Update (bisher 7200 s) und Mount-Check (bisher 300 s). Keine zentrale Sonderbehandlung für einzelne Jobs. Nominale Cron-Pläne, Gruppen und Timeouts bleiben davon unberührt. Ein täglicher Debian-Update-Job um 04:00 hat mit den neuen allgemeinen Defaults eine maximale Verzögerung von 5760 s (96 min), statt zwei Stunden.
 
-Lokale manuelle Overrides verwenden weiterhin ausschließlich ganzzahlige Sekunden im bisherigen Schlüssel `<job>.random_delay`: 0 = aus; positive Zahl = individuelle obere Grenze. Kein mathematischer Ausdruck und kein notwendiger aktiver auto-Eintrag. Ohne aktiven Override automatisch berechnen. Gültige bestehende aktive numerische Overrides bleiben unverändert und werden nicht durch die Formel oder ihre 50%-Grenze reduziert; auskommentierte historische Zahlen sind keine Overrides. Die interne Repräsentation des automatischen Standards (z.B. auto-Sentinel) darf die Bedienung nicht erschweren. Migrationslogik darf numerische Schlüssel nicht als veraltet deaktivieren. Beispiel, nur bei bewusstem lokalem Bedarf:
+Lokale manuelle Overrides verwenden weiterhin ausschließlich ganzzahlige Sekunden im bisherigen Schlüssel `<job>.random_delay`: 0 = aus; positive Zahl = individuelle obere Grenze. Kein mathematischer Ausdruck und kein notwendiger aktiver auto-Eintrag. Ohne aktiven Override automatisch berechnen. Gültige bestehende aktive numerische Overrides bleiben unverändert und werden nicht durch die Formel oder deren relative Obergrenze reduziert; auskommentierte historische Zahlen sind keine Overrides. Die interne Repräsentation des automatischen Standards (z.B. auto-Sentinel) darf die Bedienung nicht erschweren. Migrationslogik darf numerische Schlüssel nicht als veraltet deaktivieren. Beispiel, nur bei bewusstem lokalem Bedarf:
 
 ```ini
 # Ohne aktiven Eintrag gilt die allgemeine Funktion.
@@ -104,5 +101,5 @@ Die Beispiele sind keine aktiven Defaults. Die Erklärung zur automatischen Bere
 
 - Der aktuelle Launcher und Scheduler laufen minütlich. run-scheduler.sh berechnet pending-Due sekundengenau, prüft aber nur beim nächsten Dispatch und kann den alten pending-Slot vor seiner Ausführung durch einen neuen Cron-Slot ersetzen. Bei minütlichen Jobs mit Delay ist daher ein bloßer Wechsel des Defaults von 0 auf einen positiven Wert nicht ausreichend und kann zu ausbleibenden Läufen führen.
 - Vor Aktivierung sekundengenaue, unabhängige Job-Fälligkeit robust umsetzen; keine Wartezeit im Launcher oder unter Repository-/Job-Lock. Verzögerte Jobs dürfen nicht unbemerkt durch nächste Slots überschrieben werden. Opt-in/Deaktivierung, aktuelle sichere Konfiguration, Checkout-Integrität, Überschneidungsschutz, Neustart/Catch-up und verspäteten Dispatch berücksichtigen.
-- Offline-Tests für Formel, Grenzwerte, automatische Korrektur, lokale Overrides, konstante und unregelmäßige Intervalle, fällige Pending-Slots, keine Doppelstarts, geänderte Job-Freigaben, Neustart und Zeitabweichungen. Danach kontrollierte Live-Abnahme auf development, insbesondere Heartbeat ohne Messlücken. Nominelles interval_s bleibt das Sollintervall, nicht die Verzögerung. Fehlende-Meldungen-Auswertung muss tatsächliche zulässige Zeitabweichung berücksichtigen.
+- Offline-Tests für Formel, Grenzwerte (A=0, M=1, M<1), lokale Overrides, konstante und unregelmäßige Intervalle, fällige Pending-Slots, keine Doppelstarts, geänderte Job-Freigaben, Neustart und Zeitabweichungen. Danach kontrollierte Live-Abnahme auf development, insbesondere Heartbeat ohne Messlücken. Nominelles interval_s bleibt das Sollintervall, nicht die Verzögerung. Fehlende-Meldungen-Auswertung muss tatsächliche zulässige Zeitabweichung berücksichtigen.
 - Erst nach Live-Abnahme die Funktion für alle Jobs ohne aktiven lokalen Delay-Override als allgemeinen Default aktivieren; dabei alle zentralen numerischen Verzögerungsdefaults entfernen. Keine ungetestete Aktivierung durch automatischen Sync. Bestehende numerische Defaults und Laufzeitverhalten sind in diesem Dokumentationsschritt unverändert.
