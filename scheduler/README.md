@@ -76,6 +76,17 @@ asymptotic_time_limit=7200
 # Multiplier 3: up to 33.3%
 # Multiplier 4: up to 25%
 # The actual percentage decreases for longer job intervals.
+#
+# Reference points for the maximum delay (before rounding):
+# - At interval 0: delay is 0.
+# - For very short intervals: delay is approximately
+#   interval / damping_multiplier.
+# - At interval = asymptotic_time_limit * damping_multiplier:
+#   delay = 0.5 * asymptotic_time_limit.
+# - As interval approaches infinity:
+#   delay approaches asymptotic_time_limit.
+# These reference points apply when asymptotic_time_limit > 0.
+# Example with 7200 and 3: a 6-hour interval gives a 1-hour maximum delay.
 damping_multiplier=3
 ```
 
