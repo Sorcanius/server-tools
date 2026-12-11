@@ -1,6 +1,12 @@
 #!/usr/bin/python3
 """Derive scheduler defaults from jobs.conf; use the shared file lifecycle."""
 import argparse
+from datetime import date
+from decimal import Decimal
+from fractions import Fraction
+from functools import lru_cache
+from hashlib import sha256
+from uuid import UUID, RFC_4122
 import json
 from pathlib import Path
 import re
@@ -59,26 +65,137 @@ def nominal_interval_seconds(schedule):
     if (dom, month, dow) != ('*', '*', '*'):
         return None
 
-    def expand(field, lo, hi):
-        values = set()
-        for atom in field.split(','):
-            base, sep, step = atom.partition('/')
-            stride = int(step) if sep else 1
-            if base == '*':
-                start, end = lo, hi
-            elif '-' in base:
-                start, end = map(int, base.split('-'))
-            else:
-                start = end = int(base)
-            values.update(range(start, end + 1, stride))
-        return sorted(values)
-
-    slots = [h * 60 + m for h in expand(hour, 0, 23)
-             for m in expand(minute, 0, 59)]
+    slots = daily_slots(minute, hour)
     if not slots:
         return None
     gaps = {b - a for a, b in zip(slots, slots[1:] + [slots[0] + 1440])}
     return gaps.pop() * 60 if len(gaps) == 1 else None
+
+
+def expand_cron_field(field, lo, hi):
+    """Expand a validated numeric cron field using the current scheduler semantics."""
+    values = set()
+    for atom in field.split(','):
+        base, sep, step = atom.partition('/')
+        stride = int(step) if sep else 1
+        if base == '*':
+            start, end = lo, hi
+        elif '-' in base:
+            start, end = map(int, base.split('-'))
+        else:
+            start = end = int(base)
+        values.update(range(start, end + 1, stride))
+    return sorted(values)
+
+
+def daily_slots(minute, hour):
+    return [h * 60 + m for h in expand_cron_field(hour, 0, 23)
+            for m in expand_cron_field(minute, 0, 59)]
+
+
+@lru_cache(maxsize=256)
+def shortest_regular_interval_seconds(schedule):
+    """Minimum nominal wall-clock gap, not the DST-dependent elapsed interval.
+
+    Use the repeating 400-year Gregorian calendar for restricted dates.
+    Preserve the existing cron DOM/DOW OR and Sunday 0/7 semantics.
+    Return None for invalid or impossible schedules; never guess a fallback.
+    """
+    if not valid_schedule(schedule):
+        return None
+    minute, hour, dom, month, dow = schedule.split()
+    slots = daily_slots(minute, hour)
+    intra = min((b - a for a, b in zip(slots, slots[1:])), default=None)
+
+    if (dom, month, dow) == ('*', '*', '*'):
+        day_gap = 1
+    else:
+        days = set(expand_cron_field(dom, 1, 31))
+        months = set(expand_cron_field(month, 1, 12))
+        weekdays = {v % 7 for v in expand_cron_field(dow, 0, 7)}
+        first = previous = None
+        day_gap = None
+        start = date(2000, 1, 1).toordinal()
+        end = date(2400, 1, 1).toordinal()
+        for ordinal in range(start, end):
+            day = date.fromordinal(ordinal)
+            if day.month not in months:
+                continue
+            dom_ok = day.day in days
+            dow_ok = (day.weekday() + 1) % 7 in weekdays
+            if dom == '*':
+                matches = dow_ok
+            elif dow == '*':
+                matches = dom_ok
+            else:
+                matches = dom_ok or dow_ok
+            if not matches:
+                continue
+            if first is None:
+                first = ordinal
+            if previous is not None:
+                gap = ordinal - previous
+                day_gap = gap if day_gap is None else min(day_gap, gap)
+                if day_gap == 1:
+                    break
+            previous = ordinal
+        if first is None:
+            return None
+        if day_gap != 1:
+            wrap = first + (end - start) - previous
+            day_gap = wrap if day_gap is None else min(day_gap, wrap)
+
+    across = day_gap * 1440 + slots[0] - slots[-1]
+    return 60 * (across if intra is None else min(intra, across))
+
+
+def automatic_delay_limit(interval_s, asymptotic_limit_s=7200, damping_multiplier=3):
+    """Compute floor(A*T/(A*M+T)) without floating-point rounding."""
+    if type(interval_s) is not int or interval_s <= 0:
+        raise ValueError('interval_s must be a positive integer')
+    if type(asymptotic_limit_s) is not int or asymptotic_limit_s < 0:
+        raise ValueError('asymptotic_limit_s must be a nonnegative integer')
+    if type(damping_multiplier) not in (int, Decimal):
+        raise ValueError('damping_multiplier must be an integer or finite Decimal')
+    if isinstance(damping_multiplier, Decimal) and not damping_multiplier.is_finite():
+        raise ValueError('damping_multiplier must be finite')
+    if damping_multiplier < 1:
+        raise ValueError('damping_multiplier must be at least 1')
+    multiplier = Fraction(damping_multiplier)
+    limit = asymptotic_limit_s
+    return int(Fraction(limit * interval_s, 1) / (limit * multiplier + interval_s))
+
+
+def device_delay_factor(device_id):
+    """Stable 0..100 factor for the canonical installation UUID v4."""
+    if not isinstance(device_id, str):
+        raise ValueError('device_id must be a canonical UUID v4')
+    parsed = UUID(device_id)
+    if str(parsed) != device_id or parsed.version != 4 or parsed.variant != RFC_4122:
+        raise ValueError('device_id must be a canonical UUID v4')
+    return int.from_bytes(sha256(device_id.encode('ascii')).digest(), 'big') % 101
+
+
+def automatic_offset_seconds(max_delay_s, factor):
+    if type(max_delay_s) is not int or max_delay_s < 0:
+        raise ValueError('max_delay_s must be a nonnegative integer')
+    if type(factor) is not int or not 0 <= factor <= 100:
+        raise ValueError('factor must be an integer between 0 and 100')
+    return max_delay_s * factor // 100
+
+
+def shifted_slot(dispatch_minute, offset_s):
+    """Return nominal slot and effective due epoch for a dispatch minute.
+
+    A caller still needs cron matching, catch-up, locking and start validation.
+    """
+    if type(dispatch_minute) is not int or dispatch_minute % 60:
+        raise ValueError('dispatch_minute must be a minute-aligned epoch')
+    if type(offset_s) is not int or offset_s < 0:
+        raise ValueError('offset_s must be a nonnegative integer')
+    minutes, _ = divmod(offset_s, 60)
+    nominal = dispatch_minute - minutes * 60
+    return nominal, nominal + offset_s
 
 
 def main():

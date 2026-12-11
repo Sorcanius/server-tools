@@ -42,6 +42,65 @@ class SchedulerTests(unittest.TestCase):
                                 ('heartbeat.schedule=*/7 * * * *', None)):
             effective = sc.cfg.effective(jobs, local)
             self.assertEqual(sc.nominal_interval_seconds(effective['heartbeat.schedule']), expected)
+
+    def test_shortest_regular_interval(self):
+        for schedule, expected in (
+            ('* * * * *', 60), ('*/5 * * * *', 300),
+            ('*/7 * * * *', 240), ('0 4 * * *', 86400),
+            ('0 4 * * 1,5', 3 * 86400),
+            ('0 4 * * 1-5', 86400),
+            ('0 4 * * 0,7', 7 * 86400),
+            ('0 4 1 * *', 28 * 86400),
+            ('0 4 29 2 *', 1461 * 86400),
+            ('0 4 31 2 *', None),
+            ('0 4 31 2 1', 7 * 86400),
+            ('0 4 1 1 *', 365 * 86400),
+            ('0 0,6 * * *', 21600),
+            ('0 4 * * 8', None),
+        ):
+            with self.subTest(schedule=schedule):
+                self.assertEqual(sc.shortest_regular_interval_seconds(schedule), expected)
+
+    def test_delay_formula(self):
+        for interval, expected in ((60,19), (300,98), (1800,553),
+                                   (3600,1028), (21600,3600), (86400,5760),
+                                   (259200,6646)):
+            self.assertEqual(sc.automatic_delay_limit(interval), expected)
+        self.assertEqual(sc.automatic_delay_limit(60,0), 0)
+        self.assertEqual(sc.automatic_delay_limit(60,7200,1), 59)
+        self.assertEqual(sc.automatic_delay_limit(60,7200,sc.Decimal('1.5')), 39)
+        self.assertLess(sc.automatic_delay_limit(10**30), 7200)
+        for args in ((0,), (60,-1), (60,7200,0), (60,7200,sc.Decimal('NaN')),
+                     (60,7200,sc.Decimal('0.9')), (60,7200,1.5)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                sc.automatic_delay_limit(*args)
+
+    def test_device_factor_and_offset(self):
+        identity = '12345678-1234-4234-8234-123456789abc'
+        expected = int(sc.sha256(identity.encode('ascii')).hexdigest(), 16) % 101
+        self.assertEqual(sc.device_delay_factor(identity), expected)
+        self.assertTrue(0 <= expected <= 100)
+        for identity in ('12345678-1234-1234-8234-123456789abc',
+                         '12345678-1234-4234-8234-123456789ABC', 'invalid', None):
+            with self.assertRaises(ValueError):
+                sc.device_delay_factor(identity)
+        self.assertEqual(sc.automatic_offset_seconds(19,80), 15)
+        self.assertEqual(sc.automatic_offset_seconds(19,0), 0)
+        self.assertEqual(sc.automatic_offset_seconds(19,100), 19)
+        with self.assertRaises(ValueError):
+            sc.automatic_offset_seconds(19,101)
+
+    def test_shifted_slot(self):
+        epoch = 7200
+        self.assertEqual(sc.shifted_slot(epoch,756), (6480,7236))
+        self.assertEqual(sc.shifted_slot(epoch,19), (7200,7219))
+        self.assertEqual(sc.shifted_slot(epoch,0), (7200,7200))
+        self.assertEqual(sc.shifted_slot(epoch,120), (7080,7200))
+        with self.assertRaises(ValueError):
+            sc.shifted_slot(epoch+1,19)
+        with self.assertRaises(ValueError):
+            sc.shifted_slot(epoch,-1)
+
     def test_credentials(self):
         for value in ("MQTT_PASSWORD='a$b c'","MQTT_PASSWORD=ordinary","MQTT_PASSWORD=\"abc\""):
             sc.cfg.validate_credential_syntax(value,'synthetic')

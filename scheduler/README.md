@@ -52,7 +52,7 @@ Der Scheduler ermittelt aus der wirksamen Job-Konfiguration das nominelle Interv
 
 ## Beschlossen – automatische degressive Startverzögerung (2026-12-09)
 
-Soll-Entwurf, noch nicht implementiert oder aktiviert. Ziele: Lastspitzen auf Geräten, Cluster-Diensten, MQTT und Empfänger verteilen; keine Kenntnis der Teilnehmeranzahl, keine zentrale Koordination, keine neuen MQTT-Topics. Datenhaltung separat optimieren.
+Soll-Entwurf; isolierte Berechnungsgrundlage implementiert, noch nicht in den Dispatcher integriert oder aktiviert. Ziele: Lastspitzen auf Geräten, Cluster-Diensten, MQTT und Empfänger verteilen; keine Kenntnis der Teilnehmeranzahl, keine zentrale Koordination, keine neuen MQTT-Topics. Datenhaltung separat optimieren.
 
 Zwei zentrale Default-Parameter mit gültigen lokalen Overrides (vorgesehene Scheduler-Konfiguration). Nutzerentscheidung: verständliche Erläuterungen direkt in der zentralen Konfigurationsvorlage und bei der erstmaligen Erstellung/Ergänzung der verwalteten lokalen Konfiguration übernehmen; bestehende Kommentare und aktive Werte nach Konfigurationsstandard erhalten.
 
@@ -115,6 +115,8 @@ Die Beispiele sind keine aktiven Defaults. Die Erklärung zur automatischen Bere
 - Wartezeit nicht im Scheduler und nicht unter Repository-/Job-Sperren; vor dem wirklichen Start aktuelle Freigabe, sichere Konfiguration und Checkout erneut prüfen. Bestehenden Doppelstartschutz und Catch-up auf den nominellen Slot und dessen effektive Fälligkeit abstimmen. Kein neuer persistenter Pending-State für automatische Offsets, keine dauerhaft laufende zusätzliche Scheduler-Instanz. Bestehender State für Ausführungskorrelation/Catch-up bleibt zulässig. Verspätete Dispatches, Zeitumstellungen und Konfigurationswechsel explizit testen.
 
 ### Implementierungs- und Abnahmebedarf
+
+- Erster Implementierungsschritt (2026-12-11): reine Berechnungsfunktionen in `scheduler/configuration.py` mit Offline-Tests in `tests/scheduler-config.py`. Kürzester nomineller Abstand anhand der bestehenden Cron-Semantik und des 400-jährigen gregorianischen Kalenderzyklus (lokale Wanduhr ohne DST-Korrektur), exakte ganzzahlige Abrundung mit rationaler Arithmetik, kanonische UUID-v4-Prüfung, Gerätefaktor und verschobener Sollslot. Nicht bestimmbare Pläne liefern keinen erfundenen Abstand. Konfigurationsgrenzen, DST-Abnahme, lokale Parameterintegration, Laufzeit-Dispatch, Pending-Migration und Live-Tests bleiben offen. Bestehende Defaults und Laufzeitpfade unverändert; die Hilfsfunktionen werden noch nicht vom Dispatcher aufgerufen.
 
 - Der aktuelle Launcher und Scheduler laufen minütlich. run-scheduler.sh berechnet pending-Due sekundengenau, prüft aber nur beim nächsten Dispatch und kann den alten pending-Slot vor seiner Ausführung durch einen neuen Cron-Slot ersetzen. Bei minütlichen Jobs mit Delay ist daher ein bloßer Wechsel des Defaults von 0 auf einen positiven Wert nicht ausreichend und kann zu ausbleibenden Läufen führen.
 - Vor Aktivierung sekundengenaue, unabhängige Job-Fälligkeit robust umsetzen; keine Wartezeit im Launcher oder unter Repository-/Job-Lock. Verzögerte Jobs dürfen nicht unbemerkt durch nächste Slots überschrieben werden. Opt-in/Deaktivierung, aktuelle sichere Konfiguration, Checkout-Integrität, Überschneidungsschutz, Neustart/Catch-up und verspäteten Dispatch berücksichtigen.
