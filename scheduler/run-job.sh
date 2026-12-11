@@ -12,6 +12,8 @@ script="${2:?script required}"
 run_user="${3:-server-tools}"
 timeout_seconds="${4:-0}"
 nominal_interval_seconds="${5:-null}"
+due_epoch="${6:-0}"
+launch_token="${7:-}"
 
 [[ "$job_id" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "invalid job id" >&2; exit 2; }
 [[ "$timeout_seconds" =~ ^(0|[1-9][0-9]{0,6})$ ]] || { echo "invalid timeout" >&2; exit 2; }
@@ -28,6 +30,16 @@ install -d -o root -g root -m 700 "$runtime" "$logdir"
 logfile="$logdir/$job_id.log"
 lockfile="$runtime/job-$job_id.lock"
 
+# Automatic offsets wait only for the residual seconds, outside all locks.
+[[ "$due_epoch" =~ ^[0-9]{1,12}$ ]] || exit 2
+if [[ -n "$launch_token" && ! "$launch_token" =~ ^[0-9a-f]{64}$ ]]; then exit 2; fi
+remaining=$((due_epoch-$(date +%s)))
+if (( remaining > 59 )); then
+    echo "server-tools job-runner: unexpected future due time" >&2
+    exit 2
+fi
+if (( remaining > 0 )); then sleep "$remaining"; fi
+
 exec 8<>/run/server-tools/locks/repository.lock
 flock -s 8
 p="$script"
@@ -37,6 +49,15 @@ while [[ "$p" != / ]]; do
     (( (8#$m & 0022) == 0 )) || exit 2
     p=$(dirname -- "$p")
 done
+# Recheck effective enablement and execution settings after waiting and sync.
+if [[ -n "$launch_token" ]]; then
+    current=$(/usr/bin/python3 -I -B /opt/server-tools/scheduler/configuration.py read) || exit 2
+    current_token=$(jq -r --arg job "$job_id" '.launch_tokens[$job] // empty' <<< "$current")
+    if [[ "$current_token" != "$launch_token" ]]; then
+        printf '%s job=%s status=skipped reason=configuration-changed\n' "$(date --iso-8601=seconds)" "$job_id" >> "$logfile"
+        exit 0
+    fi
+fi
 exec 9>"$lockfile"
 if ! flock -n 9; then
     printf '%s job=%s status=skipped reason=already-running\n' "$(date --iso-8601=seconds)" "$job_id" >> "$logfile"

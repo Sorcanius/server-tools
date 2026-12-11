@@ -89,13 +89,13 @@ cron_matches() {
 }
 
 launch_job() {
-    local job=$1 script=$2 user=$3 timeout_s=$4 stamp=$5 interval_s=$6 safe unit
+    local job=$1 script=$2 user=$3 timeout_s=$4 stamp=$5 interval_s=$6 due=$7 token=$8 safe unit
     safe=${job//[^a-zA-Z0-9_.-]/-}
     unit="server-tools-job-${safe}-${stamp}"
     if command -v systemd-run >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-        systemd-run --quiet --collect --unit="$unit"             /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s" || return 1
+        systemd-run --quiet --collect --unit="$unit"             /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s" "$due" "$token" || return 1
     else
-        nohup /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s"             >/dev/null 2>&1 </dev/null &
+        nohup /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s" "$due" "$token"             >/dev/null 2>&1 </dev/null 8>&- 9>&- &
     fi
 }
 
@@ -129,17 +129,45 @@ while IFS='|' read -r job group schedule delay timeout_s run_user script; do
     last_slot=$(cat "$job_state/last-scheduled" 2>/dev/null || echo 0)
     [[ "$last_slot" =~ ^[0-9]{1,12}$ ]] || last_slot=0
 
+    token=$(jq -er --arg job "$job" '.launch_tokens[$job] // empty' <<< "$configuration") || continue
+    source=$(jq -er --arg job "$job" '.delay_plans[$job].source' <<< "$configuration") || continue
+    interval_s=$(jq -r --arg job "$job" '.intervals[$job] // "null"' <<< "$configuration")
+    if [[ "$source" == auto ]]; then
+        offset=$(jq -er --arg job "$job" '.delay_plans[$job].offset_s' <<< "$configuration") || continue
+        shift_s=$((offset / 60 * 60))
+        slot=$((now_min-shift_s))
+        lower=$((last-shift_s))
+        # Search latest effective dispatch slot, preserving nominal last-scheduled.
+        while (( slot > lower && slot > last_slot )); do
+            if cron_matches "$schedule" "$slot"; then
+                due=$((slot+offset))
+                if launch_job "$job" "$script" "$run_user" "$timeout_s" "$slot" "$interval_s" "$due" "$token"; then
+                    printf '%s\n' "$slot" > "$job_state/last-scheduled"
+                    printf '%s\n' "$now" > "$job_state/last-launch"
+                    rm -f -- "$pending"
+                    echo "server-tools scheduler: queued $job (slot=$slot due=$due)"
+                else
+                    echo "server-tools scheduler: failed to launch $job" >&2
+                fi
+                break
+            fi
+            slot=$((slot-60))
+        done
+        continue
+    fi
+
     latest_match=0
-    slot=$((last+60))
-    while (( slot <= now_min )); do
-        if cron_matches "$schedule" "$slot"; then latest_match=$slot; fi
-        slot=$((slot+60))
+    slot=$now_min
+    while (( slot > last && slot > last_slot )); do
+        if cron_matches "$schedule" "$slot"; then latest_match=$slot; break; fi
+        slot=$((slot-60))
     done
 
     if (( latest_match > 0 && latest_match > last_slot )); then
         pending_slot=0
         [[ -r "$pending" ]] && read -r pending_slot _ < "$pending" || true
-        if [[ ! "$pending_slot" =~ ^[0-9]+$ || "$pending_slot" -lt "$latest_match" ]]; then
+        # Never replace an outstanding valid slot just because another slot arrived.
+        if [[ ! "$pending_slot" =~ ^[0-9]+$ || "$pending_slot" -le "$last_slot" ]]; then
             if (( delay > 0 )); then
                 rand=$(( (RANDOM << 15 | RANDOM) % (delay+1) ))
             else
@@ -152,9 +180,9 @@ while IFS='|' read -r job group schedule delay timeout_s run_user script; do
 
     if [[ -r "$pending" ]]; then
         read -r pending_slot due < "$pending" || true
-        if [[ "$pending_slot" =~ ^[0-9]+$ && "$due" =~ ^[0-9]+$ ]] && (( now >= due )); then
+        if [[ "$pending_slot" =~ ^[0-9]+$ && "$due" =~ ^[0-9]+$ ]] && (( pending_slot > last_slot && now >= due )); then
             interval_s=$(jq -r --arg job "$job" '.intervals[$job] // "null"' <<< "$configuration")
-            if launch_job "$job" "$script" "$run_user" "$timeout_s" "$now" "$interval_s"; then
+            if launch_job "$job" "$script" "$run_user" "$timeout_s" "$pending_slot" "$interval_s" "$due" "$token"; then
                 printf '%s\n' "$pending_slot" > "$job_state/last-scheduled"
                 printf '%s\n' "$now" > "$job_state/last-launch"
                 rm -f "$pending"

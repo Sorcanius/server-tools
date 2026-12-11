@@ -101,6 +101,38 @@ class SchedulerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sc.shifted_slot(epoch,-1)
 
+    def test_effective_delay_plans(self):
+        _, template = sc.defaults('test|base|* * * * *|0|60|server-tools|/opt/server-tools/test.sh')
+        jobs = sc.cfg.effective(template)
+        settings = {'automatic_delay_enabled':'true', 'asymptotic_time_limit':'7200', 'damping_multiplier':'3'}
+        identity = '12345678-1234-4234-8234-123456789abc'
+        plan = sc.effective_delay_plans(jobs, {}, settings, identity)['test']
+        self.assertEqual(plan, {'source':'auto','max_delay_s':19,
+                                'offset_s':sc.automatic_offset_seconds(19,sc.device_delay_factor(identity))})
+        for delay in ('0','120'):
+            local = {'test.random_delay':delay}
+            plan = sc.effective_delay_plans(dict(jobs, **local), local, settings, identity)['test']
+            self.assertEqual(plan, {'source':'override','max_delay_s':int(delay),'offset_s':None})
+        settings['automatic_delay_enabled'] = 'false'
+        self.assertEqual(sc.effective_delay_plans(jobs, {}, settings)['test']['source'], 'legacy')
+        settings['damping_multiplier'] = '0.5'
+        with self.assertRaises(ValueError):
+            sc.effective_delay_plans(jobs, {}, settings)
+
+    def test_launch_tokens(self):
+        text = 'test|base|* * * * *|0|60|server-tools|/opt/server-tools/test.sh'
+        _, template = sc.defaults(text)
+        jobs = sc.cfg.effective(template)
+        settings = {'automatic_delay_enabled':'false','asymptotic_time_limit':'7200','damping_multiplier':'3'}
+        plans = sc.effective_delay_plans(jobs, {}, settings)
+        tokens = sc.launch_tokens(text, {'base':'enabled'}, jobs, plans)
+        self.assertIn('test', tokens)
+        self.assertEqual(sc.launch_tokens(text, {'base':'disabled'}, jobs, plans), {})
+        changed = dict(jobs, **{'test.enabled':'false'})
+        self.assertEqual(sc.launch_tokens(text, {'base':'enabled'}, changed, plans), {})
+        changed = dict(jobs, **{'test.timeout':'120'})
+        self.assertNotEqual(sc.launch_tokens(text, {'base':'enabled'}, changed, plans), tokens)
+
     def test_credentials(self):
         for value in ("MQTT_PASSWORD='a$b c'","MQTT_PASSWORD=ordinary","MQTT_PASSWORD=\"abc\""):
             sc.cfg.validate_credential_syntax(value,'synthetic')

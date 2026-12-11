@@ -18,6 +18,7 @@ import config as cfg
 ROOT = Path(__file__).resolve().parents[1]
 JOBS = ROOT / 'config/jobs.conf'
 LOCAL = Path('/etc/server-tools/scheduler')
+SETTINGS = ROOT / 'config/scheduler.conf'
 
 def defaults(text):
     groups, overrides = {}, {}
@@ -198,13 +199,80 @@ def shifted_slot(dispatch_minute, offset_s):
     return nominal, nominal + offset_s
 
 
+def delay_settings(values):
+    enabled = values['automatic_delay_enabled']
+    limit = values['asymptotic_time_limit']
+    multiplier = values['damping_multiplier']
+    if enabled not in ('true', 'false'):
+        raise ValueError('automatic_delay_enabled')
+    if not re.fullmatch(r'0|[1-9][0-9]{0,5}', limit):
+        raise ValueError('asymptotic_time_limit')
+    if not re.fullmatch(r'[0-9]{1,6}(?:\.[0-9]{1,6})?', multiplier) or Decimal(multiplier) < 1:
+        raise ValueError('damping_multiplier')
+    return enabled == 'true', int(limit), Decimal(multiplier)
+
+
+def effective_delay_plans(jobs, local_overrides, settings, identity=None):
+    enabled, limit, multiplier = delay_settings(settings)
+    factor = device_delay_factor(identity) if enabled else None
+    plans = {}
+    for key, schedule in jobs.items():
+        if not key.endswith('.schedule'):
+            continue
+        job = key[:-len('.schedule')]
+        delay_key = job + '.random_delay'
+        if enabled and delay_key not in local_overrides:
+            interval = shortest_regular_interval_seconds(schedule)
+            if interval is None:
+                # An impossible schedule has no due slots. Do not invent a delay.
+                plans[job] = {'source': 'unavailable', 'max_delay_s': None, 'offset_s': None}
+                continue
+            maximum = automatic_delay_limit(interval, limit, multiplier)
+            plans[job] = {'source': 'auto', 'max_delay_s': maximum,
+                          'offset_s': automatic_offset_seconds(maximum, factor)}
+        else:
+            plans[job] = {'source': 'override' if delay_key in local_overrides else 'legacy',
+                          'max_delay_s': int(jobs[delay_key]), 'offset_s': None}
+    return plans
+
+
+def launch_tokens(text, groups, jobs, plans):
+    """Fingerprint only effective execution settings, not local comments."""
+    result = {}
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        job, group, _, _, _, _, script = line.split('|')
+        keys = ('enabled', 'schedule', 'random_delay', 'timeout', 'user')
+        if (groups[group].lower() not in ('true','1','yes','on','enabled')
+                or jobs[job + '.enabled'].lower() not in ('true','1','yes','on','enabled')
+                or plans[job]['source'] == 'unavailable'):
+            continue
+        record = [job, group, script, {k: jobs[job + '.' + k] for k in keys}, plans[job]]
+        result[job] = sha256(json.dumps(record, sort_keys=True).encode('utf-8')).hexdigest()
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=('sync','read'))
     args = parser.parse_args()
     try:
-        central = defaults(cfg.read_secure(JOBS)[0])
+        jobs_text = cfg.read_secure(JOBS)[0]
+        central = defaults(jobs_text)
+        settings_target = LOCAL / 'scheduler.conf'
+        settings_template = cfg.read_secure(SETTINGS)[0]
+        if args.action == 'sync':
+            print(f'scheduler.conf: {cfg.sync(SETTINGS, settings_target, 0, 0o600)}')
+        else:
+            settings_local, _ = cfg.read_secure(settings_target, optional=True, gid=0, mode=0o600)
+            settings = cfg.effective(settings_template, settings_local or '', SETTINGS, settings_target)
+            try:
+                automatic, _, _ = delay_settings(settings)
+            except ValueError as exc:
+                raise cfg.ConfigError('CONFIG_INVALID_VALUE', settings_target, key=str(exc)) from None
         result = []
+        local_overrides = {}
         for name, template in zip(('scheduler-groups.conf','jobs.local.conf'), central):
             target = LOCAL / name
             if args.action == 'sync':
@@ -212,6 +280,8 @@ def main():
             else:
                 local, _ = cfg.read_secure(target, optional=True, gid=0, mode=0o600)
                 values = cfg.effective(template, local or '', JOBS, target)
+                if name == 'jobs.local.conf':
+                    local_overrides = cfg.parse(local or '', target, allowed=values)
                 for key, value in values.items():
                     field = key.rsplit('.',1)[-1] if name == 'jobs.local.conf' else 'enabled'
                     valid = True
@@ -231,7 +301,18 @@ def main():
         if args.action == 'read':
             intervals = {key[:-len('.schedule')]: nominal_interval_seconds(value)
                          for key, value in result[1].items() if key.endswith('.schedule')}
-            print(json.dumps(dict(groups=result[0], jobs=result[1], intervals=intervals)))
+            identity = None
+            if automatic:
+                identity_path = Path('/etc/server-tools/device-id')
+                identity = cfg.read_secure(identity_path, gid=0, mode=0o600)[0].strip()
+                try:
+                    device_delay_factor(identity)
+                except ValueError:
+                    raise cfg.ConfigError('CONFIG_INVALID_VALUE', identity_path) from None
+            plans = effective_delay_plans(result[1], local_overrides, settings, identity)
+            tokens = launch_tokens(jobs_text, result[0], result[1], plans)
+            print(json.dumps(dict(groups=result[0], jobs=result[1], intervals=intervals,
+                                  delay_plans=plans, launch_tokens=tokens)))
     except cfg.ConfigError as exc:
         print(json.dumps(exc.details('scheduler_aborted')), file=sys.stderr)
         return 1

@@ -70,6 +70,8 @@ root_read=(
     "$repo/jobs/monitoring-proxmox/collect.py"
     "$repo/config/base-packages.conf"
     "$repo/config/jobs.conf"
+    "$repo/config/scheduler.conf"
+    "$repo/scheduler/configuration.py"
     "$repo/config/sync.conf"
     "$repo/config/logrotate.conf"
     "$repo/lib/framework-events.sh"
@@ -118,6 +120,7 @@ set_root_file 600 /etc/server-tools/config/github.conf
 set_root_file 600 /etc/server-tools/config/sync.conf
 set_root_file 600 /etc/server-tools/scheduler/scheduler-groups.conf
 set_root_file 600 /etc/server-tools/scheduler/jobs.local.conf
+set_root_file 600 /etc/server-tools/scheduler/scheduler.conf
 set_root_file 600 /etc/server-tools/credentials/github.key
 set_root_file 600 /etc/server-tools/credentials/github_known_hosts
 
@@ -186,6 +189,7 @@ verify_file_mode root root 600 /etc/server-tools/config/github.conf
 verify_file_mode root root 600 /etc/server-tools/config/sync.conf
 verify_file_mode root root 600 /etc/server-tools/scheduler/scheduler-groups.conf
 verify_file_mode root root 600 /etc/server-tools/scheduler/jobs.local.conf
+verify_file_mode root root 600 /etc/server-tools/scheduler/scheduler.conf
 verify_file_mode root root 600 /etc/server-tools/credentials/github.key
 verify_file_mode root root 600 /etc/server-tools/credentials/github_known_hosts
 verify_file_mode root "$account" 640 /etc/server-tools/credentials/mqtt.env
