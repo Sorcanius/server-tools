@@ -113,3 +113,72 @@ DO $$ BEGIN
  THEN RAISE EXCEPTION 'Source refresh failed'; END IF;
 END $$;
 \echo 'Central evaluation contract checks passed'
+
+
+-- Synthetic counter fixtures. Source table extensions are test-only.
+ALTER TABLE eval_fixture."monitoring-cpu"
+  ADD COLUMN scope text, ADD COLUMN boot_id text, ADD COLUMN interval_s integer,
+  ADD COLUMN cpu_capacity_cores double precision, ADD COLUMN cpu_usage_usec bigint,
+  ADD COLUMN cpu_ticks text;
+ALTER TABLE eval_fixture."monitoring-memory"
+  ADD COLUMN scope text, ADD COLUMN boot_id text, ADD COLUMN interval_s integer,
+  ADD COLUMN collection_status text, ADD COLUMN exit_code integer, ADD COLUMN oom_kill_count bigint;
+
+BEGIN;
+INSERT INTO eval_fixture."monitoring-cpu"
+ (time,device_id,event_id,db_version,exit_code,category,collection_status,cpu_usage_pct,violations,
+  scope,boot_id,interval_s,cpu_capacity_cores,cpu_usage_usec)
+SELECT now()-interval '17 minutes'+n*interval '1 minute',
+       'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','roll-'||n,3,0,'info','ok',10,'[]',
+       'cgroup-v2-visible-root','boot-a',60,2,114000000::bigint*n
+FROM generate_series(0,16) n;
+-- Invalid observation followed by a counter reset must not clear the fault.
+INSERT INTO eval_fixture."monitoring-cpu"
+ (time,device_id,event_id,db_version,exit_code,category,collection_status,violations,
+  scope,boot_id,interval_s,cpu_capacity_cores,cpu_usage_usec)
+VALUES
+ (now()-interval '30 seconds','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','invalid',3,0,'unknown','unknown','[]',
+ 'cgroup-v2-visible-root','boot-a',60,2,NULL);
+-- The deliberately contradictory timestamp is tested on another device.
+INSERT INTO eval_fixture."monitoring-cpu"
+ (time,device_id,event_id,db_version,exit_code,category,collection_status,violations,
+  scope,boot_id,interval_s,cpu_capacity_cores,cpu_usage_usec)
+VALUES
+ (now()-interval '120 seconds','ffffffff-ffff-4fff-8fff-ffffffffffff','dup-a',3,0,'info','ok','[]','cgroup-v2-visible-root','boot-b',60,1,0),
+ (now()-interval '120 seconds','ffffffff-ffff-4fff-8fff-ffffffffffff','dup-b',3,0,'info','ok','[]','cgroup-v2-visible-root','boot-b',60,1,10),
+ (now()-interval '60 seconds','ffffffff-ffff-4fff-8fff-ffffffffffff','next',3,0,'info','ok','[]','cgroup-v2-visible-root','boot-b',60,1,60000000);
+INSERT INTO eval_fixture."monitoring-memory"
+ (time,device_id,event_id,db_version,scope,boot_id,interval_s,collection_status,exit_code,oom_kill_count)
+VALUES
+ (now()-interval '9 minutes','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','oom-0',3,'system','boot-a',60,'ok',0,10),
+ (now()-interval '8 minutes','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','oom-1',3,'system','boot-a',60,'ok',0,12),
+ (now()-interval '8 minutes','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','oom-1',3,'system','boot-a',60,'ok',0,12),
+ (now()-interval '5 minutes','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','oom-2',3,'system','boot-a',60,'ok',0,13),
+ (now()-interval '4 minutes','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','oom-3',3,'system','boot-b',60,'ok',0,50),
+ (now()-interval '3 minutes','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','oom-4',3,'system','boot-b',60,'ok',0,1),
+ (now()-interval '2 minutes','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','oom-5',3,'system','boot-b',60,'unknown',0,NULL),
+ (now()-interval '1 minute','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','oom-6',3,'system','boot-b',60,'ok',0,9);
+DO $$
+BEGIN
+ IF (SELECT usage_pct FROM server_tools_eval.v_cpu_rolling WHERE event_id='roll-16' AND window_s=900) IS DISTINCT FROM 95::numeric
+    OR (SELECT severity_rank FROM server_tools_eval.v_cpu_rolling WHERE event_id='roll-16' AND window_s=900) IS DISTINCT FROM 3
+    OR (SELECT severity_rank FROM server_tools_eval.v_cpu_rolling WHERE event_id='roll-16' AND window_s=300) IS DISTINCT FROM 1
+    OR (SELECT severity_rank FROM server_tools_eval.v_cpu_rolling WHERE event_id='roll-16' AND window_s=60) IS DISTINCT FROM 1
+ THEN RAISE EXCEPTION 'CPU weighted rolling thresholds failed'; END IF;
+ IF EXISTS (SELECT 1 FROM server_tools_eval.v_cpu_rolling WHERE event_id='invalid' AND usage_pct IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM server_tools_eval.v_cpu_counter_intervals WHERE device_id LIKE 'ffffffff%')
+    OR NOT EXISTS (SELECT 1 FROM server_tools_eval.v_fault_history WHERE metric='cpu_usage_rolling' AND ended_at IS NULL AND peak_severity_rank=3)
+ THEN RAISE EXCEPTION 'Invalid counter coverage or retained fault failed'; END IF;
+ IF (SELECT count(*) FROM server_tools_eval.v_oom_events) <> 2
+    OR (SELECT sum(kill_count) FROM server_tools_eval.v_oom_events) IS DISTINCT FROM 3::numeric
+    OR (SELECT detection_gap FROM server_tools_eval.v_oom_events WHERE event_id='oom-2') IS DISTINCT FROM true
+    OR EXISTS (SELECT 1 FROM server_tools_eval.v_current_faults WHERE metric LIKE 'oom%')
+ THEN RAISE EXCEPTION 'OOM baseline, reset, gap or dedup failed'; END IF;
+ IF server_tools_eval.cpu_tick_delta(
+    '{"user":0,"nice":0,"system":0,"idle":0,"iowait":0,"irq":0,"softirq":0,"steal":0}'::jsonb,
+    '{"user":80,"nice":0,"system":0,"idle":10,"iowait":5,"irq":0,"softirq":0,"steal":5}'::jsonb)
+    IS DISTINCT FROM ARRAY[80,100]::numeric[]
+ THEN RAISE EXCEPTION 'Host CPU tick semantics failed'; END IF;
+END $$;
+ROLLBACK;
+\echo 'Central counter evaluation checks passed'

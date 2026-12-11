@@ -5,5 +5,6 @@ BEGIN;
 CREATE SCHEMA IF NOT EXISTS server_tools_eval;
 \ir sources.sql
 \ir status.sql
+\ir counters.sql
 \ir incidents.sql
 COMMIT;

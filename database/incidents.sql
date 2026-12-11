@@ -133,7 +133,11 @@ WITH points AS (
        min(event_time) FILTER (WHERE severity_rank=0) OVER (
            PARTITION BY device_id,service,metric,target ORDER BY event_time,event_id
            ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS next_normal
-    FROM server_tools_eval.v_local_fault_points
+    FROM (
+        SELECT device_id,service,metric,target,event_id,event_time,severity_rank FROM server_tools_eval.v_local_fault_points
+        UNION ALL
+        SELECT device_id,service,metric,target,event_id,event_time,severity_rank FROM server_tools_eval.v_cpu_rolling_fault_points
+    ) observations
 ), episodes AS (
     SELECT device_id,service,metric,target,episode,min(event_time) AS started_at,
            max(event_time) AS last_fault_at,min(next_normal) AS ended_at,

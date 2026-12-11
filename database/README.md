@@ -78,8 +78,7 @@ This is a deliberately bounded first SQL implementation, not a finished
 dashboard or an incident engine for every producer. Inferred service
 unreachability and soft-limit warnings are current views only, not yet
 historical episodes. Job failure/missing-slot history, precise irregular
-cron/DST/catch-up evaluation, rolling CPU counter windows, OOM deltas,
-PVE multi-observer target-level incidents and UPID/placement history,
+cron/DST/catch-up evaluation, PVE multi-observer target-level incidents and UPID/placement history,
 historical service deactivation and frequency-derived alerts remain to be
 implemented. Existing raw messages are always retained. Snapshot shape
 validation does not authenticate the sender or recompute the snapshot hash.
@@ -90,3 +89,9 @@ the history or manufacture recovery to improve performance.
 Run `psql -X -v ON_ERROR_STOP=1 -d disposable_test_db -f tests/database-evaluation.sql`
 only in a disposable database. CI uses synthetic input tables in PostgreSQL 16;
 TimescaleDB and operator-side receiver integration require separate live tests.
+
+## Central counter analysis (2026-12-11)
+
+`v_cpu_counter_intervals` derives host utilization from the eight CPU tick deltas (excluding idle, iowait and steal from busy time), or cgroup utilization from usage_usec divided by elapsed time and effective CPU capacity. A boot/scope/capacity/cadence change, invalid intermediate sample, contradictory same-second reports or counter reset breaks continuity. A gap over 1.5 times the nominal interval is rejected (conservative initial implementation choice). `v_cpu_rolling` gives 60/300/900-second windows ending at each observed sample, requiring full time coverage and nominal cadence no longer than the window. Boundary overlaps proportionally allocate the interval mean; no exact intra-interval information is claimed. Thresholds for utilization are >=95% warning (1 min), >=90/97% warning/error (5 min), >=80/85/90% warning/error/critical (15 min). Fixed initial central defaults; policy configuration remains to be exposed. A missing window retains the last valid assessment for that horizon. `v_cpu_rolling_fault_points` merges horizons to a single sustained-utilization metric, separate from local short-sample CPU faults, so rolling analysis cannot lower a local severity. The shared fault history includes sustained-utilization episodes. Current device severity is the maximum across faults; simultaneous acute and sustained CPU conditions are separately visible. No new fault is created merely because readings stop.
+
+`v_oom_events` and `v_oom_frequency` show positive counter increments as historical error evidence with observation intervals, counts of observed increments and numbers of kills. Baselines, resets, boot/scope changes and invalid samples do not generate fake events. Long valid-to-valid gaps are flagged when cadence is known. Counters do not reveal exact kill times; counts are attributed to detection time. OOM is not added to current fault views. These views use no new persistence. Query performance and policy tuning need operator-side acceptance.
