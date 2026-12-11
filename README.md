@@ -168,7 +168,7 @@ Jedes Ereignis wird nur auf seinem neuen Topic veröffentlicht. Kein paralleles 
 
 Heartbeat-Standardintervall: 60 Sekunden; empfohlener Offline-Timeout: 2,2 × effektives `interval_s` (132 Sekunden beim neuen Standard, 660 Sekunden beim bisherigen 300-s-Intervall). Empfänger müssen während des gestaffelten Rollouts die tatsächlich gemeldeten Intervalle berücksichtigen. Der Dispatcher veröffentlicht die tatsächlich ausgecheckte Git-Revision und den Branch früh im Ablauf unter `/var/lib/server-tools/public/revision` und `/var/lib/server-tools/public/branch`; .git bleibt root-only. MQTT enthält `system.git_branch` und `db.git_branch` (String oder null).
 
-Keine Zugangsdaten ins Repository übernehmen. Node-RED und Datenbankschema sind getrennte Rollout-Schritte.
+Keine Zugangsdaten ins Repository übernehmen. Node-RED und Datenbankschema sind getrennte Rollout-Schritte. Die optionale zentrale SQL-Auswertung (Entwicklungsstand) befindet sich unter [database/](database/README.md); sie wird ausschließlich explizit durch den Datenbankbetreiber installiert.
 
 ## Dauerhafte Geräteidentität
 

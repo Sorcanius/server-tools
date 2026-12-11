@@ -85,4 +85,10 @@ Architektur, Intervalle, Auswertungsregeln, Performanceziele und offene Tests: [
 - [ ] Empfängervertrag, zentrale Auswertung und kontrollierte Abnahmetests; keine automatische DDL oder Freigabe.
 - [ ] Noch separat konzeptionell besprechen: Benachrichtigungen und endgültige Dashboard-Struktur V3.1.
 
-Nur Dokumentation; keine Implementierung oder Laufzeitaktivierung erfolgt.
+Der aktuelle Implementierungsstand ist in den verlinkten Entwicklungsabschnitten dokumentiert; Live-Abnahme und Freigabe bleiben offen.
+
+### Central evaluation implementation (2026-12-11)
+
+- [x] Optional separate PostgreSQL view/function layer, source adapters for explicit hyphen/underscore table naming, full snapshot validation and initial reachability/job/service/current fault/history evaluation; synthetic SQL test suite added.
+- [ ] Complete target-level PVE consolidation, rolling CPU/OOM analysis, exact schedule/missing-run and inferred fault history, frequency-derived warnings.
+- [ ] Receiver-side installation, actual data and grants, query performance and dashboard acceptance on development; no sender DDL or changes to existing raw tables.
