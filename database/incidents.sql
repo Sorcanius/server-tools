@@ -175,11 +175,24 @@ WITH reported AS (
     SELECT device_id,'job-run','runtime_exceeded',job_id,soft_limit_since,NULL::timestamptz,
            1,'completion_not_received'
     FROM server_tools_eval.v_job_overview WHERE soft_limit_since IS NOT NULL
+    UNION ALL
+    SELECT device_id,'job-run','missing_report',job_id,warning_at,NULL::timestamptz,
+           CASE report_status WHEN 'error' THEN 2 ELSE 1 END,'report_not_received'
+    FROM server_tools_eval.v_job_missing_status WHERE report_status IN ('warning','error')
+    UNION ALL
+    SELECT device_id,'job-run','technical_failure',job_id,started_at,last_fault_at,
+           2,'observed'
+    FROM server_tools_eval.v_job_technical_faults
+    UNION ALL
+    SELECT device_id,'job-run','missing_completion',job_id,deadline,NULL::timestamptz,
+           2,'completion_not_received'
+    FROM server_tools_eval.v_job_completion_missing
 ), merged AS (
     SELECT device_id,service,metric,target,min(started_at) AS started_at,max(last_fault_at) AS last_fault_at,
            max(severity_rank) AS severity_rank,
            CASE WHEN bool_or(evidence='unreachable') THEN 'unreachable'
                 WHEN bool_or(evidence='completion_not_received') THEN 'completion_not_received'
+                WHEN bool_or(evidence='report_not_received') THEN 'report_not_received'
                 ELSE 'observed' END AS evidence
     FROM (SELECT * FROM reported UNION ALL SELECT * FROM inferred) q
     GROUP BY device_id,service,metric,target

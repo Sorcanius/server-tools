@@ -284,3 +284,110 @@ BEGIN
 END $$;
 ROLLBACK;
 \echo 'Central Proxmox consolidation checks passed'
+
+
+-- Cron evaluation and real slot chronology including DST.
+DO $$
+BEGIN
+ IF server_tools_eval.cron_values('1-59/5',0,59)
+    IS DISTINCT FROM ARRAY[1,6,11,16,21,26,31,36,41,46,51,56]
+    OR server_tools_eval.cron_values('1,70',0,59) IS NOT NULL
+ THEN RAISE EXCEPTION 'Cron range validation failed'; END IF;
+ IF ARRAY(SELECT s FROM server_tools_eval.next_cron_slots('0 0 2 * 1','UTC','2026-01-01 00:00+00',2) s)
+    IS DISTINCT FROM ARRAY['2026-01-02 00:00+00'::timestamptz,'2026-01-05 00:00+00'::timestamptz]
+ THEN RAISE EXCEPTION 'Cron DOM/DOW OR failed'; END IF;
+ IF ARRAY(SELECT s FROM server_tools_eval.next_cron_slots('30 2 * * *','Europe/Berlin','2026-03-28 02:00+00',1) s)
+    IS DISTINCT FROM ARRAY['2026-03-30 00:30+00'::timestamptz]
+ THEN RAISE EXCEPTION 'Nonexistent DST slot not skipped'; END IF;
+ IF ARRAY(SELECT s FROM server_tools_eval.next_cron_slots('30 2 * * *','Europe/Berlin','2026-10-24 23:00+00',2) s)
+    IS DISTINCT FROM ARRAY['2026-10-25 00:30+00'::timestamptz,'2026-10-25 01:30+00'::timestamptz]
+ THEN RAISE EXCEPTION 'Repeated DST slot missing'; END IF;
+END $$;
+
+BEGIN;
+CREATE FUNCTION eval_fixture.snapshot(device text, id text, at_time timestamptz, services text, status text DEFAULT 'complete')
+RETURNS void LANGUAGE sql AS $$
+INSERT INTO eval_fixture."config-snapshot" VALUES
+ (at_time,device,id,3,1,status,repeat('a',64),'UTC',repeat('b',40),3600,0,
+  '{"base":true,"monitoring":true}',
+  '[{"job_id":"heartbeat","service_name":"heartbeat","group":"base","enabled":true,"job_enabled":true,"schedule":"* * * * *","interval_s":60,"max_delay_s":0,"delay_source":"legacy","offset_s":null,"timeout_s":60,"expected_duration_s":null,"run_telemetry":false},
+    {"job_id":"monitoring-services","service_name":"monitoring-services","group":"monitoring","enabled":true,"job_enabled":true,"schedule":"* * * * *","interval_s":60,"max_delay_s":0,"delay_source":"legacy","offset_s":null,"timeout_s":15,"expected_duration_s":null,"run_telemetry":false},
+    {"job_id":"debian-update","service_name":"debian-update","group":"base","enabled":true,"job_enabled":true,"schedule":"0 4 * * *","interval_s":86400,"max_delay_s":0,"delay_source":"legacy","offset_s":null,"timeout_s":0,"expected_duration_s":30,"run_telemetry":true},
+    {"job_id":"monitoring-cpu","service_name":"monitoring-cpu","group":"monitoring","enabled":false,"job_enabled":false,"schedule":"* * * * *","interval_s":60,"max_delay_s":0,"delay_source":"legacy","offset_s":null,"timeout_s":15,"expected_duration_s":null,"run_telemetry":false}]',
+  services)
+$$;
+INSERT INTO eval_fixture.heartbeat
+SELECT now()-n*interval '1 minute','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','expect-hb-'||n,
+       3,'online.example','online','development',60,0,'heartbeat'
+FROM generate_series(0,30) n;
+INSERT INTO eval_fixture.heartbeat VALUES
+ (now()-interval '30 minutes','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','expect-offline',3,'offline.example','offline','development',60,0,'heartbeat');
+SELECT eval_fixture.snapshot('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','expect-a-old',
+ now()-interval '25 minutes','[]');
+SELECT eval_fixture.snapshot('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','expect-a-repeat',
+ now()-interval '1 minute','[]');
+SELECT eval_fixture.snapshot('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','expect-b',
+ now()-interval '25 minutes','[]');
+DO $$
+BEGIN
+ IF (SELECT effective_since FROM server_tools_eval.v_job_config_epochs
+     WHERE device_id LIKE 'aaaaaaaa%' AND job_id='monitoring-services')
+    IS DISTINCT FROM now()-interval '25 minutes'
+ THEN RAISE EXCEPTION 'Periodic snapshot reset monitoring epoch'; END IF;
+ IF (SELECT report_status FROM server_tools_eval.v_job_missing_status
+     WHERE device_id LIKE 'aaaaaaaa%' AND job_id='monitoring-services') IS DISTINCT FROM 'error'
+    OR (SELECT report_status FROM server_tools_eval.v_job_missing_status
+     WHERE device_id LIKE 'bbbbbbbb%' AND job_id='monitoring-services') IS DISTINCT FROM 'unconfirmed'
+    OR (SELECT report_status FROM server_tools_eval.v_job_missing_status
+     WHERE device_id LIKE 'aaaaaaaa%' AND job_id='monitoring-cpu') IS DISTINCT FROM 'disabled'
+    OR NOT EXISTS (SELECT 1 FROM server_tools_eval.v_current_faults
+     WHERE device_id LIKE 'aaaaaaaa%' AND metric='missing_report' AND target='monitoring-services' AND severity_rank=2)
+    OR EXISTS (SELECT 1 FROM server_tools_eval.v_current_faults
+     WHERE device_id LIKE 'bbbbbbbb%' AND metric='missing_report')
+ THEN RAISE EXCEPTION 'Missing-job alert, disabled or offline suppression failed'; END IF;
+END $$;
+INSERT INTO eval_fixture."monitoring-services" VALUES
+ (now(),'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','expect-result',3,0,'not_configured','[]','[]');
+DO $$
+BEGIN
+ IF (SELECT report_status FROM server_tools_eval.v_job_missing_status
+     WHERE device_id LIKE 'aaaaaaaa%' AND job_id='monitoring-services') IS DISTINCT FROM 'on_schedule'
+    OR EXISTS (SELECT 1 FROM server_tools_eval.v_current_faults
+     WHERE device_id LIKE 'aaaaaaaa%' AND metric='missing_report' AND target='monitoring-services')
+ THEN RAISE EXCEPTION 'Received job result did not resolve missing report'; END IF;
+END $$;
+ROLLBACK;
+
+-- A timeout is a technical failure; later skips must not clear it.
+BEGIN;
+CREATE FUNCTION eval_fixture.snapshot(device text, id text, at_time timestamptz, services text, status text DEFAULT 'complete')
+RETURNS void LANGUAGE sql AS $$
+INSERT INTO eval_fixture."config-snapshot" VALUES
+ (at_time,device,id,3,1,status,repeat('a',64),'UTC',repeat('b',40),3600,0,
+  '{"base":true,"monitoring":true}',
+  '[{"job_id":"heartbeat","service_name":"heartbeat","group":"base","enabled":true,"job_enabled":true,"schedule":"* * * * *","interval_s":60,"max_delay_s":0,"delay_source":"legacy","offset_s":null,"timeout_s":60,"expected_duration_s":null,"run_telemetry":false},
+    {"job_id":"monitoring-services","service_name":"monitoring-services","group":"monitoring","enabled":true,"job_enabled":true,"schedule":"* * * * *","interval_s":60,"max_delay_s":0,"delay_source":"legacy","offset_s":null,"timeout_s":15,"expected_duration_s":null,"run_telemetry":false},
+    {"job_id":"debian-update","service_name":"debian-update","group":"base","enabled":true,"job_enabled":true,"schedule":"0 4 * * *","interval_s":86400,"max_delay_s":0,"delay_source":"legacy","offset_s":null,"timeout_s":0,"expected_duration_s":30,"run_telemetry":true},
+    {"job_id":"monitoring-cpu","service_name":"monitoring-cpu","group":"monitoring","enabled":false,"job_enabled":false,"schedule":"* * * * *","interval_s":60,"max_delay_s":0,"delay_source":"legacy","offset_s":null,"timeout_s":15,"expected_duration_s":null,"run_telemetry":false}]',
+  services)
+$$;
+SELECT eval_fixture.snapshot('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','tech-config',now()-interval '1 day','[]');
+INSERT INTO eval_fixture."job-run" VALUES
+ (now()-interval '3 minutes','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','tech-fail',3,'debian-update',
+ 'dddddddd-dddd-4ddd-8ddd-dddddddddddd','timeout','2026-01-01T04:00:00Z','2026-01-01T04:00:01Z','2026-01-01T04:10:01Z',600,600,30,124,'timeout-exit-code'),
+ (now()-interval '2 minutes','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','tech-skip',3,'debian-update',
+ 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','skipped','2026-01-02T04:00:00Z',NULL,'2026-01-02T04:00:01Z',NULL,600,30,0,'already-running');
+DO $$
+BEGIN
+ IF (SELECT run_status FROM server_tools_eval.v_job_technical_faults) IS DISTINCT FROM 'timeout'
+ THEN RAISE EXCEPTION 'Skip cleared technical failure'; END IF;
+END $$;
+INSERT INTO eval_fixture."job-run" VALUES
+ (now()-interval '1 minute','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','tech-recovery',3,'debian-update',
+ 'ffffffff-ffff-4fff-8fff-ffffffffffff','success','2026-01-03T04:00:00Z','2026-01-03T04:00:01Z','2026-01-03T04:00:10Z',9,600,30,0,NULL);
+DO $$ BEGIN
+ IF EXISTS (SELECT 1 FROM server_tools_eval.v_job_technical_faults)
+ THEN RAISE EXCEPTION 'Successful terminal result did not close technical failure'; END IF;
+END $$;
+ROLLBACK;
+\echo 'Central job expectation checks passed'
