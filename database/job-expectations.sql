@@ -229,7 +229,7 @@ SELECT device_id,job_id,service_name,fqdn,enabled,reachability,schedule,cron_tim
             WHEN job_id='heartbeat' THEN 'reachability_only'
             WHEN reachability IS DISTINCT FROM 'online' THEN 'unconfirmed'
             WHEN baseline_at IS NULL OR info_at IS NULL THEN 'unknown'
-            WHEN CURRENT_TIMESTAMP<=baseline_at THEN 'waiting_for_first_slot'
+            WHEN evidence_time IS NULL AND CURRENT_TIMESTAMP<=baseline_at THEN 'waiting_for_first_slot'
             WHEN CURRENT_TIMESTAMP>error_at THEN 'error'
             WHEN CURRENT_TIMESTAMP>warning_at THEN 'warning'
             WHEN CURRENT_TIMESTAMP>info_at THEN 'late'
