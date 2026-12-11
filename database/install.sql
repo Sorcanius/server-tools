@@ -4,7 +4,6 @@
 BEGIN;
 CREATE SCHEMA IF NOT EXISTS server_tools_eval;
 \ir sources.sql
-SELECT server_tools_eval.refresh_sources(:'source_schema', :'source_naming');
 \ir status.sql
 \ir incidents.sql
 COMMIT;

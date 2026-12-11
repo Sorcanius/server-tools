@@ -178,6 +178,9 @@ BEGIN
 END;
 $$;
 
+-- Initialize the source adapter before creating its dependent views.
+SELECT server_tools_eval.refresh_sources(:'source_schema', :'source_naming');
+
 CREATE OR REPLACE VIEW server_tools_eval.v_valid_events AS
 SELECT service, event_time, device_id, event_id, body
 FROM server_tools_eval.v_events
