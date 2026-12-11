@@ -117,3 +117,9 @@ Acceptance: monitoring-only never intervenes; explicit enforcement starts/stops 
 ## Remaining conceptual topics
 
 Notification policy (separate discussion) and final dashboard V3.1 layout/sector order (after technical foundations). Implementing and integrating the approved designs, including the existing central incident/history and Proxmox work, remains open. Data retention, aggregation and compression remain deferred.
+
+### Open discussion – MQTT message-rate monitoring (2026-12-11)
+
+- [ ] Evaluate detection of sustained abnormal incoming message rates per MQTT source/topic (including report storms) and, separately, missing expected telemetry. Compare broker/receiver-side counting, database-side analysis where ingestion is complete, and an optional server-tools collector/subscriber. Decide ownership and integration before implementation.
+- Define source-specific configurable baselines, observation windows, warning/error thresholds, recovery, deduplication and handling of retained/replayed messages, reconnects, bursts and missing samples. Distinguish application message rate from underlying radio traffic; a high rate alone does not establish a firmware fault. Avoid storing every message solely for counting and avoid adding substantial traffic or collector load. Preserve operator opt-in and local overrides where applicable.
+- Open design question only; no approved implementation location, thresholds, schema or automatic mitigation. No change to existing collector/receiver contracts.
