@@ -1,0 +1,199 @@
+#!/usr/bin/python3
+"""Complete effective configuration snapshots; no local incident history."""
+import grp
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from decimal import Decimal
+from hashlib import sha256
+from zoneinfo import ZoneInfo
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scheduler'))
+import configuration as sc
+from monitoring import configured_services
+cfg = sc.cfg
+
+STATE = Path('/run/server-tools/locks/config-snapshot.json')
+MONITORING = ROOT / 'config/monitoring.conf'
+LOCAL_MONITORING = Path('/etc/server-tools/jobs/monitoring.conf')
+TRUE = ('true', '1', 'yes', 'on', 'enabled')
+
+
+def enabled(value):
+    return value.lower() in TRUE
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False)
+
+
+def snapshot_timing(settings, identity):
+    interval = settings['snapshot_interval_s']
+    if not re.fullmatch(r'[1-9][0-9]{0,5}', interval) or not 60 <= int(interval) <= 604800:
+        raise ValueError('snapshot_interval_s')
+    seconds = int(interval)
+    # A periodic snapshot has its own distribution even during the job-jitter pilot.
+    maximum = sc.automatic_delay_limit(seconds, int(settings['asymptotic_time_limit']),
+                                       Decimal(settings['damping_multiplier']))
+    offset = sc.automatic_offset_seconds(maximum, sc.device_delay_factor(identity))
+    return seconds, offset
+
+
+def cron_timezone():
+    """Only publish a proven IANA time zone, never guess from current offset."""
+    zone_root = Path('/usr/share/zoneinfo').resolve()
+    env = os.environ.get('TZ')
+    if env:
+        name = env.removeprefix(':')
+        if name.startswith('/'):
+            name = str(Path(name).resolve().relative_to(zone_root))
+        ZoneInfo(name)
+        return name
+    local = Path('/etc/localtime')
+    try:
+        name = str(local.resolve().relative_to(zone_root))
+        ZoneInfo(name)
+        return name
+    except (ValueError, OSError, KeyError):
+        name = Path('/etc/timezone').read_text(encoding='utf-8').strip()
+        ZoneInfo(name)
+        if local.read_bytes() != (zone_root / name).read_bytes():
+            raise ValueError('cron_timezone')
+        return name
+
+
+def snapshot_details(jobs_text, effective, service_settings, timezone, revision, identity):
+    settings = effective['snapshot_settings']
+    interval, offset = snapshot_timing(settings, identity)
+    groups = {k: enabled(v) for k, v in effective['groups'].items()}
+    jobs = []
+    for line in jobs_text.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        fields = line.split('|')
+        job, group = fields[:2]
+        service = fields[7] if len(fields) == 10 else job
+        values = effective['jobs']
+        plan = effective['delay_plans'][job]
+        active = groups[group] and enabled(values[job + '.enabled'])
+        if active and plan['source'] == 'unavailable':
+            raise ValueError('unschedulable enabled job')
+        expected = values[job + '.expected_duration_s']
+        jobs.append(dict(job_id=job, service_name=service, group=group, enabled=active,
+                         job_enabled=enabled(values[job + '.enabled']),
+                         schedule=values[job + '.schedule'],
+                         interval_s=effective['intervals'][job], max_delay_s=plan['max_delay_s'],
+                         delay_source=plan['source'], offset_s=plan['offset_s'],
+                         timeout_s=int(values[job + '.timeout']),
+                         expected_duration_s=None if expected == 'null' else int(expected),
+                         run_telemetry=enabled(values[job + '.run_telemetry'])))
+    if not jobs:
+        raise ValueError('empty job definitions')
+    monitor_active = any(row['job_id'] == 'monitoring-services' and row['enabled'] for row in jobs)
+    units = configured_services(service_settings) if monitor_active else {}
+    details = dict(snapshot_version=1, snapshot_status='complete',
+                   cron_timezone=timezone, git_commit=revision,
+                   snapshot_interval_s=interval, snapshot_offset_s=offset,
+                   groups=groups, jobs=sorted(jobs, key=lambda row: row['job_id']),
+                   services=[dict(name=k, expected=v) for k, v in sorted(units.items())])
+    details['snapshot_hash'] = sha256(canonical(details).encode('ascii')).hexdigest()
+    return details
+
+
+def bucket(now, interval, offset):
+    return (now - offset) // interval
+
+
+def needs_publish(previous, details, identity, now):
+    current = bucket(now, details['snapshot_interval_s'], details['snapshot_offset_s'])
+    return (previous.get('device_id') != identity or
+            previous.get('snapshot_hash') != details['snapshot_hash'] or
+            previous.get('bucket') != current)
+
+
+def read_state(path):
+    text, _ = cfg.read_secure(path, optional=True, gid=0, mode=0o600)
+    if text is None:
+        return {}
+    try:
+        result = json.loads(text)
+        return result if isinstance(result, dict) else {}
+    except ValueError:
+        return {}
+
+
+def write_state(path, details, identity, now):
+    cfg.secure_dir(path.parent)
+    record = dict(device_id=identity, snapshot_hash=details['snapshot_hash'],
+                  bucket=bucket(now, details['snapshot_interval_s'], details['snapshot_offset_s']))
+    fd, name = tempfile.mkstemp(prefix='.snapshot-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(canonical(record) + '\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def publish(details):
+    # Strict broker acknowledgement; do not mark success on disabled or failed output.
+    command = '''
+        set -eu
+        source /opt/server-tools/lib/output.sh
+        output_ready || exit $?
+        details=$(cat)
+        event=$(output_build_event info config-snapshot "Effective configuration snapshot" 0 "$details")
+        output_publish_prepared "$event"
+    '''
+    result = subprocess.run(['/usr/bin/timeout', '--signal=TERM', '--kill-after=2s', '5s',
+                             '/usr/bin/bash', '-c', command],
+                            input=canonical(details), text=True, check=False)
+    return result.returncode
+
+
+def main():
+    if os.geteuid() != 0:
+        return 1
+    try:
+        effective = json.load(sys.stdin)
+        jobs_text, _ = cfg.read_secure(sc.JOBS)
+        identity = cfg.read_secure(Path('/etc/server-tools/device-id'), gid=0, mode=0o600)[0].strip()
+        revision = cfg.read_secure(Path('/var/lib/server-tools/public/revision'))[0].strip()
+        if not re.fullmatch(r'[0-9a-f]{40,64}', revision):
+            raise ValueError('revision')
+        # Read only the service declaration, never credentials or unrelated values.
+        if 'monitoring-services' in effective['launch_tokens']:
+            default, _ = cfg.read_secure(MONITORING)
+            local, _ = cfg.read_secure(LOCAL_MONITORING, optional=True,
+                                       gid=grp.getgrnam('server-tools').gr_gid, mode=0o640)
+            service_settings = cfg.effective(default, local or '', MONITORING, LOCAL_MONITORING)['services']
+        else:
+            service_settings = '{}'
+        details = snapshot_details(jobs_text, effective, service_settings, cron_timezone(), revision, identity)
+        now = int(time.time())
+        previous = read_state(STATE)
+        if needs_publish(previous, details, identity, now):
+            rc = publish(details)
+            if rc == 2:  # output_ready: intentionally disabled
+                return 0
+            if rc:
+                return 1
+            write_state(STATE, details, identity, now)
+    except (cfg.ConfigError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+        # Do not log raw configuration strings or exception payloads.
+        print('server-tools: CONFIG_SNAPSHOT_INVALID', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

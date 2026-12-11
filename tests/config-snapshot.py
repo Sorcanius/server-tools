@@ -1,0 +1,84 @@
+#!/usr/bin/python3
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('snapshot', ROOT / 'scheduler/config-snapshot.py')
+snap = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(snap)
+
+IDENTITY = '12345678-1234-4234-8234-123456789abc'
+REVISION = 'a' * 40
+
+
+class SnapshotTests(unittest.TestCase):
+    def config(self, override='', group='base=enabled\nmonitoring=enabled'):
+        text = (ROOT / 'config/jobs.conf').read_text(encoding='utf-8')
+        groups, jobs = snap.sc.defaults(text)
+        group_values = snap.cfg.effective(groups, group)
+        job_values = snap.cfg.effective(jobs, override)
+        settings = {'automatic_delay_enabled':'true', 'asymptotic_time_limit':'7200',
+                    'damping_multiplier':'3', 'snapshot_interval_s':'3600'}
+        local = snap.cfg.parse(override, '<test>', allowed=job_values)
+        plans = snap.sc.effective_delay_plans(job_values, local, settings, IDENTITY)
+        return text, dict(groups=group_values, jobs=job_values,
+                          intervals={k[:-9]:snap.sc.nominal_interval_seconds(v)
+                                     for k,v in job_values.items() if k.endswith('.schedule')},
+                          delay_plans=plans, snapshot_settings=settings)
+
+    def test_complete_and_effective(self):
+        text, config = self.config('heartbeat.schedule=*/5 * * * *\nmonitoring-cpu.enabled=false\n')
+        data = snap.snapshot_details(text, config, '{"test.service":"active"}',
+                                     'Europe/Berlin', REVISION, IDENTITY)
+        jobs = {j['job_id']:j for j in data['jobs']}
+        self.assertEqual(len(jobs), len(config['delay_plans']))
+        self.assertTrue(jobs['heartbeat']['enabled'])
+        self.assertEqual(jobs['heartbeat']['interval_s'], 300)
+        self.assertEqual(jobs['heartbeat']['max_delay_s'], 98)
+        self.assertFalse(jobs['monitoring-cpu']['enabled'])
+        self.assertFalse(jobs['project-zomboid-update']['enabled'])
+        self.assertEqual(jobs['project-zomboid-update']['service_name'], 'project-zomboid')
+        self.assertEqual(data['services'], [{'name':'test.service','expected':'active'}])
+        self.assertEqual(data['snapshot_status'], 'complete')
+        self.assertEqual(data['snapshot_interval_s'], 3600)
+        self.assertNotIn('user', jobs['heartbeat'])
+        self.assertEqual(data['snapshot_hash'], snap.snapshot_details(
+            text, config, '{"test.service":"active"}', 'Europe/Berlin', REVISION, IDENTITY)['snapshot_hash'])
+
+    def test_empty_and_disabled_services(self):
+        text, config = self.config()
+        self.assertEqual(snap.snapshot_details(text, config, '{}','UTC', REVISION, IDENTITY)['services'], [])
+        text, config = self.config('monitoring-services.enabled=false')
+        self.assertEqual(snap.snapshot_details(text, config, '{"test.service":"active"}','UTC',REVISION,IDENTITY)['services'], [])
+
+    def test_invalid_active_services(self):
+        text, config = self.config()
+        for value in ('[]', '{"bad":"active"}', '{"test.service":"unknown"}',
+                      '{"test.service":"active","test.service":"inactive"}'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                snap.snapshot_details(text, config, value, 'UTC', REVISION, IDENTITY)
+
+    def test_change_and_periodic(self):
+        text, config = self.config()
+        data = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+        interval, offset = data['snapshot_interval_s'], data['snapshot_offset_s']
+        self.assertEqual(offset, snap.sc.automatic_offset_seconds(1028, snap.sc.device_delay_factor(IDENTITY)))
+        now = 100 * interval + offset
+        self.assertTrue(snap.needs_publish({}, data, IDENTITY, now))
+        previous = dict(device_id=IDENTITY, snapshot_hash=data['snapshot_hash'], bucket=100)
+        self.assertFalse(snap.needs_publish(previous, data, IDENTITY, now + interval - 1))
+        self.assertTrue(snap.needs_publish(previous, data, IDENTITY, now + interval))
+        self.assertTrue(snap.needs_publish(previous, data, IDENTITY, now - interval))
+        changed = snap.snapshot_details(text, config, '{"test.service":"active"}', 'UTC', REVISION, IDENTITY)
+        self.assertTrue(snap.needs_publish(previous, changed, IDENTITY, now))
+        changed = snap.snapshot_details(text, config, '{}', 'UTC', 'b'*40, IDENTITY)
+        self.assertTrue(snap.needs_publish(previous, changed, IDENTITY, now))
+        for value in ('0','59','604801','invalid'):
+            config['snapshot_settings']['snapshot_interval_s'] = value
+            with self.assertRaises(ValueError):
+                snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+
+if __name__ == '__main__':
+    unittest.main()

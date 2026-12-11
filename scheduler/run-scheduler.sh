@@ -198,3 +198,8 @@ while IFS='|' read -r job group schedule delay timeout_s run_user script service
 done < "$jobs_file"
 
 printf '%s\n' "$now_min" > "$last_file"
+
+# Snapshot failures must not stop independent job dispatch.
+if ! printf '%s\n' "$configuration" | /usr/bin/python3 -I -B "$repo/scheduler/config-snapshot.py"; then
+    echo "server-tools scheduler: configuration snapshot unavailable; jobs remain independent" >&2
+fi

@@ -323,7 +323,9 @@ def main():
             plans = effective_delay_plans(result[1], local_overrides, settings, identity)
             tokens = launch_tokens(jobs_text, result[0], result[1], plans)
             print(json.dumps(dict(groups=result[0], jobs=result[1], intervals=intervals,
-                                  delay_plans=plans, launch_tokens=tokens)))
+                                  delay_plans=plans, launch_tokens=tokens,
+                                  snapshot_settings={k: settings[k] for k in ('snapshot_interval_s',
+                                      'asymptotic_time_limit', 'damping_multiplier')})))
     except cfg.ConfigError as exc:
         print(json.dumps(exc.details('scheduler_aborted')), file=sys.stderr)
         return 1

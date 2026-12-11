@@ -77,6 +77,7 @@ check monitoring-cpu warning 0 '{"scope":"system","cpu_usage_percent":95,"cpu_ti
     if mqtt_build_event info job-run Test 0 '{"run_status":"running"}' >/dev/null 2>&1; then exit 1; fi
     check heartbeat heartbeat 0 '{}' '(.db | has("run_id") | not)'
 )
+check config-snapshot info 0 '{"snapshot_version":1,"snapshot_status":"complete","snapshot_hash":"example","cron_timezone":"Europe/Berlin","git_commit":"abc","snapshot_interval_s":3600,"snapshot_offset_s":120,"groups":{"base":true,"monitoring":false},"jobs":[{"job_id":"heartbeat","enabled":true,"run_telemetry":false}],"services":[],"private_extra":"not mapped"}' '.db.snapshot_version == 1 and .db.snapshot_status == "complete" and .db.cron_timezone == "Europe/Berlin" and (.db.groups | fromjson) == .details.groups and (.db.jobs | fromjson) == .details.jobs and (.db.services | fromjson) == [] and (.db | has("private_extra") | not)'
 check heartbeat heartbeat 0 '{"interval_seconds":600}' '.details.interval_seconds == 600 and .db.interval_s == 600'
 check heartbeat heartbeat 0 '{"interval_seconds":null}' '(.db | has("interval_s")) and .db.interval_s == null'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'

@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from monitoring import category, interval, violations
+from monitoring import category, interval, violations, configured_services
 import config as cfg
 
 PROC = Path("/proc")
@@ -241,12 +241,10 @@ def service_severity(expected, active, sub, load):
 
 
 def services(sc, settings, thresholds):
-    units = json.loads(settings["services"])
-    if not isinstance(units, dict) or len(units) > 64 or any(
-        not re.fullmatch(r"[A-Za-z0-9_.@:\\-]+\.service", k) or k.startswith("-") or v not in ("active", "inactive")
-        for k, v in units.items()
-    ):
-        raise ConfigurationError("Invalid services")
+    try:
+        units = configured_services(settings["services"])
+    except (ValueError, KeyError) as exc:
+        raise ConfigurationError("Invalid services") from exc
     if not units:
         return {"services": []}, [], "not_configured"
     props = "Id,LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,Result,ActiveEnterTimestampMonotonic"

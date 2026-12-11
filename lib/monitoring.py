@@ -1,5 +1,7 @@
 """Shared lightweight monitoring evaluation (no persistent state)."""
 import math
+import json
+import re
 
 LEVELS = ("warning", "error", "critical")
 
@@ -31,3 +33,22 @@ def interval(value):
         if 1 <= seconds <= 86400:
             return seconds
     return None
+
+
+def configured_services(value):
+    """Validate the shared service configuration without querying systemd."""
+    def unique_pairs(pairs):
+        result = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError("Duplicate service")
+            result[key] = item
+        return result
+
+    units = json.loads(value, object_pairs_hook=unique_pairs)
+    if not isinstance(units, dict) or len(units) > 64 or any(
+        not re.fullmatch(r"[A-Za-z0-9_.@:\\-]+\.service", k) or k.startswith("-") or v not in ("active", "inactive")
+        for k, v in units.items()
+    ):
+        raise ValueError("Invalid services")
+    return units

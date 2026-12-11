@@ -72,6 +72,7 @@ root_read=(
     "$repo/config/jobs.conf"
     "$repo/config/scheduler.conf"
     "$repo/scheduler/configuration.py"
+    "$repo/scheduler/config-snapshot.py"
     "$repo/config/sync.conf"
     "$repo/config/logrotate.conf"
     "$repo/lib/framework-events.sh"
