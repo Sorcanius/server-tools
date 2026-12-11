@@ -105,7 +105,8 @@ mqtt_system_snapshot() {
 # Keep the mapping injective and disjoint from the common columns.
 _mqtt_db_filter='
     def db_fields($s):
-        if $s == "heartbeat" then {"uptime_seconds":"uptime_s","server_tools_commit":"git_commit","interval_seconds":"interval_s"}
+        if $s == "job-run" then {"run_status":"run_status","started_at":"started_at","finished_at":"finished_at","duration_s":"duration_s","timeout_s":"timeout_s","expected_duration_s":"expected_duration_s","reason":"reason"}
+        elif $s == "heartbeat" then {"uptime_seconds":"uptime_s","server_tools_commit":"git_commit","interval_seconds":"interval_s"}
         elif $s == "monitoring-cpu" then {"scope":"scope","boot_id":"boot_id","cpu_capacity_cores":"cpu_capacity_cores","sample_duration_s":"sample_duration_s","cpu_usage_percent":"cpu_usage_pct","cpu_iowait_percent":"cpu_iowait_pct","cpu_steal_percent":"cpu_steal_pct","load_1m":"load_1m","load_5m":"load_5m","load_15m":"load_15m","cpu_ticks":"cpu_ticks","cpu_usage_usec":"cpu_usage_usec","cpu_psi":"cpu_psi","collection_status":"collection_status","interval_seconds":"interval_s","violations":"violations","error_code":"error_code"}
         elif $s == "monitoring-memory" then {"scope":"scope","boot_id":"boot_id","collection_status":"collection_status","interval_seconds":"interval_s","violations":"violations","error_code":"error_code","ram_total_bytes":"ram_total_bytes","ram_available_bytes":"ram_available_bytes","ram_used_bytes":"ram_used_bytes","ram_free_bytes":"ram_free_bytes","ram_cache_bytes":"ram_cache_bytes","ram_buffer_bytes":"ram_buffer_bytes","ram_current_bytes":"ram_current_bytes","swap_total_bytes":"swap_total_bytes","swap_used_bytes":"swap_used_bytes","swap_in_pages":"swap_in_pages","swap_out_pages":"swap_out_pages","oom_kill_count":"oom_kill_count","memory_psi":"memory_psi","memory_method":"memory_method","ram_capacity_source":"ram_capacity_source","swap_capacity_source":"swap_capacity_source"}
         elif $s == "monitoring-io" then {"scope":"scope","boot_id":"boot_id","collection_status":"collection_status","interval_seconds":"interval_s","violations":"violations","error_code":"error_code","interfaces":"interfaces","block_io":"block_io","io_psi":"io_psi"}
@@ -212,14 +213,22 @@ mqtt_build_event() {
         --arg event_id "$event_id" --arg git_branch "$git_branch" --arg device_id "$device_id" --arg timestamp_utc "$ts_utc" \
         --arg timestamp_local "$ts_local" --arg timezone_offset "$(date +%:z)" \
         --arg service "$service" --arg category "$category" --arg message "$message" \
-        --argjson exit_code "$exit_code" "$_mqtt_db_filter"'
+        --argjson exit_code "$exit_code" --arg job_id "${SERVER_TOOLS_JOB_ID:-}" \
+        --arg run_id "${SERVER_TOOLS_RUN_ID:-}" --arg scheduled_at "${SERVER_TOOLS_SCHEDULED_AT:-}" "$_mqtt_db_filter"'
         if length != 1 then error("details must be a single object") else .[0] end | . as $details |
         if ($details | type) != "object" then error("details must be an object") else
         {schema_version:2,event_id:$event_id,
          system:($system + {device_id:(if $device_id=="" then null else $device_id end),git_branch:(if $git_branch=="" then null else $git_branch end),timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
          service:{name:$service},
          details:($details + {category:$category,message:$message,exit_code:$exit_code})}
-        | project_db(3) | require_event_time | require_v3 end' <<< "$details_json"
+        | project_db(3)
+        | if ($run_id | valid_device_id) and ($scheduled_at | valid_utc_time) and
+             ($job_id | test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))
+          then {job_id:$job_id,run_id:$run_id,scheduled_at:$scheduled_at} as $context
+               | .details += $context | .db += $context
+          elif $service == "job-run" then error("INVALID_RUN_CONTEXT")
+          else . end
+        | require_event_time | require_v3 end' <<< "$details_json"
 }
 
 # Stable component names are independent of their repository directory.

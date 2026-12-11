@@ -16,6 +16,18 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(sc.cfg.effective(groups,'base=enabled')['base'],'enabled')
         self.assertEqual(sc.cfg.effective(jobs)['test.timeout'],'60')
         self.assertIn('# test.timeout="60"', sc.cfg.reconcile(jobs,None))
+    def test_telemetry_defaults(self):
+        central = path.parents[1] / 'config/jobs.conf'
+        _, jobs = sc.defaults(central.read_text(encoding='utf-8'))
+        values = sc.cfg.effective(jobs)
+        self.assertEqual(values['heartbeat.run_telemetry'], 'false')
+        self.assertEqual(values['monitoring-cpu.run_telemetry'], 'false')
+        self.assertEqual(values['debian-update.run_telemetry'], 'true')
+        self.assertEqual(values['pv-forecast.expected_duration_s'], 'null')
+        effective = sc.cfg.effective(jobs, 'heartbeat.run_telemetry=true\nheartbeat.expected_duration_s=30')
+        self.assertEqual(effective['heartbeat.run_telemetry'], 'true')
+        self.assertEqual(effective['heartbeat.expected_duration_s'], '30')
+
     def test_schedule(self):
         for value in ('*/5 * * * *','08 0-23 * * 0,7'):
             self.assertTrue(sc.valid_schedule(value))

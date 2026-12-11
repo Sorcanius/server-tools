@@ -65,9 +65,17 @@ Beispiel (gekürzter Ausschnitt):
 
 `device_id` bezeichnet die Installation, nicht die Hardware, den Hostnamen, die IP/MAC oder die Proxmox-ID. Root liest das dauerhafte Original, unprivilegierte Sender die vom Dispatcher veröffentlichte Kopie. Neue reguläre Ereignisse ohne gültige UUID werden nicht erzeugt. V3-Publish validiert Übereinstimmung von system/db und die skalare Projektion. Framework-Diagnosen dürfen ausnahmsweise null senden. Siehe [README: Dauerhafte Geräteidentität](../README.md#dauerhafte-geräteidentität). Empfänger gruppieren nach UUID; bei Altdaten ohne UUID FQDN nur als vorläufige Zuordnung verwenden, Backfill erst nach eindeutiger Prüfung. Identität ist kein Authentifizierungsnachweis; Klone müssen explizit neu identifiziert werden.
 
+## Optionale additive V3-Ausführungskorrelation (2026-12-11)
+
+Neu erzeugte Ereignisse mit gültigem Scheduler-Kontext enthalten zusätzlich `job_id` (TEXT), `run_id` (kanonische UUID v4, TEXT) und `scheduled_at` (UTC ISO-8601, TEXT). Sie korrelieren eine geplante Ausführung, während `event_id` weiterhin eine einzelne Nachricht identifiziert. Alte/manuelle Ereignisse ohne Kontext behalten ihre bisherige Projektion; V1/V2-Replay unverändert. Keine nachträgliche Erfindung von Run-IDs. Der Kontext wird explizit aus den vom Runner gesetzten Umgebungsvariablen übernommen, nicht aus beliebigen Details. `scheduled_at` kann empfangsseitig als timestamptz ausgewertet werden.
+
 ## Services und Spaltenzuordnungen
 
 Die Quelle ist jeweils `details.<Quellfeld>`. Gleiche Namen bleiben unverändert; die nachstehende Liste enthält ausschließlich explizit freigegebene spezifische Felder. Diese bestehenden Zuordnungen bleiben bei der V3-Migration erhalten; komplexe Werte ändern erst mit der tatsächlichen Umstellung ihre Transportkodierung und ihren SQL-Zieltyp.
+
+### job-run
+
+Zusätzlich zur Ausführungskorrelation: `run_status` (TEXT: running, success, failed, timeout, skipped), `started_at`, `finished_at` (UTC ISO-8601, TEXT, null wenn unbekannt), `duration_s`, `timeout_s`, `expected_duration_s` (INTEGER Sekunden, nullable wo nicht bekannt; timeout_s=0 bedeutet unbegrenzt), `reason` (TEXT, begrenzter technischer Code oder null). `exit_code` ist der technische Exitcode, nicht die fachliche Severity des beobachteten Systems. Bei skipped wird kein tatsächlicher Start erfunden. Ein fehlender Abschluss beweist keinen weiterlaufenden Prozess. Die Zuordnung in `lib/mqtt.sh` ist additiv; keine Sender-DDL. Live-Empfang und zentrale Auswertung sind noch offen.
 
 ### heartbeat
 

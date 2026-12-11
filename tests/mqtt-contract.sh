@@ -65,6 +65,18 @@ check() {
 check heartbeat heartbeat 0 '{"uptime_seconds":123,"interval_seconds":300,"server_tools_commit":"abc","future":{"x":1}}' \
  '.db.uptime_s == 123 and .db.interval_s == 300 and .db.git_commit == "abc" and (.db | length) == 20 and .details.future.x == 1 and (.db | has("future") | not)'
 check monitoring-cpu warning 0 '{"scope":"system","cpu_usage_percent":95,"cpu_ticks":{"user":123},"cpu_psi":null,"violations":[{"metric":"cpu_usage_percent","severity":"warning","value":95}],"effective_thresholds":{"cpu_usage_percent":{"warning":90}},"interval_seconds":60}' ' .db.cpu_usage_pct == 95 and .db.interval_s == 60 and (.db.cpu_ticks | fromjson) == .details.cpu_ticks and .db.cpu_psi == null and (.db.violations | fromjson) == .details.violations and (.db | has("effective_thresholds") | not)'
+(
+    export SERVER_TOOLS_JOB_ID=test-job
+    export SERVER_TOOLS_RUN_ID=12345678-1234-4234-8234-123456789abc
+    export SERVER_TOOLS_SCHEDULED_AT=2026-01-01T00:00:00+00:00
+    check job-run info 0 '{"run_status":"running","started_at":"2026-01-01T00:00:01+00:00","finished_at":null,"duration_s":null,"timeout_s":60,"expected_duration_s":null}' '.db.run_status == "running" and .db.job_id == "test-job" and .db.run_id == "12345678-1234-4234-8234-123456789abc" and .db.scheduled_at == "2026-01-01T00:00:00+00:00" and .db.duration_s == null'
+    check job-run success 0 '{"run_status":"success","started_at":"2026-01-01T00:00:01+00:00","finished_at":"2026-01-01T00:00:03+00:00","duration_s":2,"timeout_s":60}' '.db.run_status == "success" and .db.duration_s == 2 and .db.run_id == .details.run_id'
+    check job-run info 0 '{"run_status":"skipped","started_at":null,"reason":"already-running","duration_s":null}' '.db.run_status == "skipped" and .db.started_at == null and .db.reason == "already-running"'
+    check heartbeat heartbeat 0 '{"interval_seconds":60}' '.db.run_id == .details.run_id and .db.job_id == "test-job" and .db.scheduled_at == .details.scheduled_at'
+    export SERVER_TOOLS_RUN_ID=invalid
+    if mqtt_build_event info job-run Test 0 '{"run_status":"running"}' >/dev/null 2>&1; then exit 1; fi
+    check heartbeat heartbeat 0 '{}' '(.db | has("run_id") | not)'
+)
 check heartbeat heartbeat 0 '{"interval_seconds":600}' '.details.interval_seconds == 600 and .db.interval_s == 600'
 check heartbeat heartbeat 0 '{"interval_seconds":null}' '(.db | has("interval_s")) and .db.interval_s == null'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'

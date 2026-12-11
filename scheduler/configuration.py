@@ -26,15 +26,18 @@ def defaults(text):
         if not line.strip() or line.lstrip().startswith('#'):
             continue
         fields = line.split('|')
-        if len(fields) != 7:
+        if len(fields) not in (7, 10):
             raise cfg.ConfigError('CONFIG_INVALID_SYNTAX', JOBS, number)
-        job, group, schedule, delay, timeout, user, script = fields
+        job, group, schedule, delay, timeout, user, script = fields[:7]
+        service, telemetry, expected = fields[7:] if len(fields) == 10 else (job, 'false', 'null')
+        if not re.fullmatch(r'[a-z][a-z0-9-]{0,62}', service):
+            raise cfg.ConfigError('CONFIG_INVALID_SYNTAX', JOBS, number)
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', job) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*', group):
             raise cfg.ConfigError('CONFIG_INVALID_SYNTAX', JOBS, number)
         if job + '.enabled' in overrides:
             raise cfg.ConfigError('CONFIG_DUPLICATE_KEY', JOBS, number, job)
         groups[group] = 'disabled'
-        for key, value in zip(('enabled','schedule','random_delay','timeout','user'), ('true',schedule,delay,timeout,user)):
+        for key, value in zip(('enabled','schedule','random_delay','timeout','user','run_telemetry','expected_duration_s'), ('true',schedule,delay,timeout,user,telemetry,expected)):
             overrides[job + '.' + key] = value
     return tuple(''.join(f'{k}={json.dumps(v)}\n' for k,v in mapping.items()) for mapping in (groups, overrides))
 
@@ -242,8 +245,9 @@ def launch_tokens(text, groups, jobs, plans):
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
             continue
-        job, group, _, _, _, _, script = line.split('|')
-        keys = ('enabled', 'schedule', 'random_delay', 'timeout', 'user')
+        fields = line.split('|')
+        job, group, _, _, _, _, script = fields[:7]
+        keys = ('enabled', 'schedule', 'random_delay', 'timeout', 'user', 'run_telemetry', 'expected_duration_s')
         if (groups[group].lower() not in ('true','1','yes','on','enabled')
                 or jobs[job + '.enabled'].lower() not in ('true','1','yes','on','enabled')
                 or plans[job]['source'] == 'unavailable'):
@@ -285,12 +289,14 @@ def main():
                 for key, value in values.items():
                     field = key.rsplit('.',1)[-1] if name == 'jobs.local.conf' else 'enabled'
                     valid = True
-                    if field == 'enabled':
+                    if field in ('enabled', 'run_telemetry'):
                         valid = value.lower() in ('true','false','1','0','yes','no','on','off','enabled','disabled')
                     elif field == 'random_delay':
                         valid = bool(re.fullmatch(r'0|[1-9][0-9]{0,5}', value))
                     elif field == 'timeout':
                         valid = bool(re.fullmatch(r'0|[1-9][0-9]{0,6}', value))
+                    elif field == 'expected_duration_s':
+                        valid = value == 'null' or bool(re.fullmatch(r'[1-9][0-9]{0,6}', value))
                     elif field == 'user':
                         valid = bool(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', value))
                     elif field == 'schedule':
@@ -301,6 +307,11 @@ def main():
         if args.action == 'read':
             intervals = {key[:-len('.schedule')]: nominal_interval_seconds(value)
                          for key, value in result[1].items() if key.endswith('.schedule')}
+            for key, value in result[1].items():
+                if key.endswith('.expected_duration_s') and value != 'null':
+                    job = key[:-len('.expected_duration_s')]
+                    if result[1][job + '.run_telemetry'].lower() not in ('true','1','yes','on','enabled'):
+                        raise cfg.ConfigError('CONFIG_INVALID_VALUE', LOCAL / 'jobs.local.conf', key=key)
             identity = None
             if automatic:
                 identity_path = Path('/etc/server-tools/device-id')

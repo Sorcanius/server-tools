@@ -8,6 +8,8 @@
 #   <job>.random_delay=<seconds>
 #   <job>.timeout=<seconds; 0 = no timeout>
 #   <job>.user=<local user>
+#   <job>.run_telemetry=true|false
+#   <job>.expected_duration_s=<positive seconds or null; requires telemetry>
 #
 # Examples:
 # debian-update.schedule=30 4 * * *

@@ -14,6 +14,10 @@ timeout_seconds="${4:-0}"
 nominal_interval_seconds="${5:-null}"
 due_epoch="${6:-0}"
 launch_token="${7:-}"
+nominal_slot="${8:-}"
+run_id="${9:-}"
+run_telemetry="${10:-false}"
+expected_duration="${11:-null}"
 
 [[ "$job_id" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "invalid job id" >&2; exit 2; }
 [[ "$timeout_seconds" =~ ^(0|[1-9][0-9]{0,6})$ ]] || { echo "invalid timeout" >&2; exit 2; }
@@ -21,6 +25,17 @@ if [[ "$nominal_interval_seconds" != null ]]; then
     [[ "$nominal_interval_seconds" =~ ^[1-9][0-9]{0,4}$ ]] && (( nominal_interval_seconds <= 86400 )) || { echo "invalid nominal interval" >&2; exit 2; }
 fi
 export SERVER_TOOLS_JOB_INTERVAL_SECONDS="$nominal_interval_seconds"
+unset SERVER_TOOLS_JOB_ID SERVER_TOOLS_RUN_ID SERVER_TOOLS_SCHEDULED_AT SERVER_TOOLS_RUN_TELEMETRY
+[[ "$run_telemetry" == true || "$run_telemetry" == false ]] || exit 2
+[[ "$expected_duration" == null || "$expected_duration" =~ ^[1-9][0-9]{0,6}$ ]] || exit 2
+if [[ -n "$run_id" || -n "$nominal_slot" ]]; then
+    [[ "$run_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ && "$nominal_slot" =~ ^[0-9]{1,12}$ ]] || exit 2
+    scheduled_at=$(date -u -d "@$nominal_slot" --iso-8601=seconds) || exit 2
+    export SERVER_TOOLS_JOB_ID="$job_id" SERVER_TOOLS_RUN_ID="$run_id" SERVER_TOOLS_SCHEDULED_AT="$scheduled_at"
+else
+    run_telemetry=false
+fi
+export SERVER_TOOLS_RUN_TELEMETRY="$run_telemetry"
 [[ "$script" == /opt/server-tools/* && -f "$script" && ! -L "$script" && $(realpath -e -- "$script") == "$script" ]] || { echo "job script unavailable: $script" >&2; exit 2; }
 id "$run_user" >/dev/null 2>&1 || { echo "job user missing: $run_user" >&2; exit 2; }
 
@@ -49,29 +64,61 @@ while [[ "$p" != / ]]; do
     (( (8#$m & 0022) == 0 )) || exit 2
     p=$(dirname -- "$p")
 done
+# Publish bounded lifecycle events. No raw job output or credentials.
+publish_run() {
+    [[ "$run_telemetry" == true ]] || return 0
+    local status=$1 rc=$2 started=$3 finished=$4 elapsed=$5 reason=$6 category=info details
+    case "$status" in failed|timeout) category=error;; success) category=success;; esac
+    details=$(jq -cn --arg status "$status" --arg started "$started" --arg finished "$finished" \
+        --argjson elapsed "$elapsed" --argjson timeout "$timeout_seconds" \
+        --argjson expected "$expected_duration" --arg reason "$reason" \
+        '{run_status:$status,started_at:(if $started=="" then null else $started end),
+          finished_at:(if $finished=="" then null else $finished end),duration_s:$elapsed,
+          timeout_s:$timeout,expected_duration_s:$expected,
+          reason:(if $reason=="" then null else $reason end)}') || return 0
+    timeout --signal=TERM --kill-after=2s 5s /usr/bin/bash -c '
+        source /opt/server-tools/lib/output.sh
+        if output_ready; then
+            payload=$(output_build_event "$1" job-run "$2" "$3" "$4") || exit 1
+            output_publish_prepared "$payload"
+        else
+            rc=$?
+            [[ "$rc" == 2 ]]
+        fi
+    ' _ "$category" "$status" "$rc" "$details" >> "$logfile" 2>&1 ||
+        echo "server-tools job-runner: lifecycle publish failed or timed out" >> "$logfile"
+}
 # Recheck effective enablement and execution settings after waiting and sync.
 if [[ -n "$launch_token" ]]; then
     current=$(/usr/bin/python3 -I -B /opt/server-tools/scheduler/configuration.py read) || exit 2
     current_token=$(jq -r --arg job "$job_id" '.launch_tokens[$job] // empty' <<< "$current")
     if [[ "$current_token" != "$launch_token" ]]; then
         printf '%s job=%s status=skipped reason=configuration-changed\n' "$(date --iso-8601=seconds)" "$job_id" >> "$logfile"
+        publish_run skipped 0 "" "$(date -u --iso-8601=seconds)" null configuration-changed
         exit 0
     fi
 fi
 exec 9>"$lockfile"
 if ! flock -n 9; then
     printf '%s job=%s status=skipped reason=already-running\n' "$(date --iso-8601=seconds)" "$job_id" >> "$logfile"
+    publish_run skipped 0 "" "$(date -u --iso-8601=seconds)" null already-running
     exit 0
 fi
 
 start_epoch=$(date +%s)
+started_at=$(date -u -d "@$start_epoch" --iso-8601=seconds)
+start_publisher=
+if [[ "$run_telemetry" == true ]]; then
+    publish_run running 0 "$started_at" "" null "" &
+    start_publisher=$!
+fi
 printf '%s job=%s status=started user=%s script=%s\n' "$(date --iso-8601=seconds)" "$job_id" "$run_user" "$script" >> "$logfile"
 
 run_command() {
     if [[ "$run_user" == root ]]; then
         /usr/bin/bash "$script"
     else
-        /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$nominal_interval_seconds" /usr/bin/bash "$script"
+        /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$nominal_interval_seconds" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=$run_telemetry" /usr/bin/bash "$script"
     fi
 }
 
@@ -84,7 +131,7 @@ if (( timeout_seconds > 0 )); then
         if [[ "$run_user" == root ]]; then
             exec /usr/bin/bash "$script"
         else
-            exec /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$interval_s" /usr/bin/bash "$script"
+            exec /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$interval_s" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=${SERVER_TOOLS_RUN_TELEMETRY:-false}" /usr/bin/bash "$script"
         fi
     ' _ "$script" "$run_user" "$nominal_interval_seconds" >> "$logfile" 2>&1
     rc=$?
@@ -96,5 +143,18 @@ set -e
 
 end_epoch=$(date +%s)
 duration=$((end_epoch-start_epoch))
+if (( duration < 0 )); then duration=0; fi
 printf '%s job=%s status=finished exit_code=%s duration_seconds=%s\n' "$(date --iso-8601=seconds)" "$job_id" "$rc" "$duration" >> "$logfile"
+if [[ -n "$start_publisher" ]]; then wait "$start_publisher" || true; fi
+status=failed
+reason=nonzero-exit
+if (( rc == 0 )); then
+    status=success
+    reason=""
+elif (( timeout_seconds > 0 && (rc == 124 || (rc == 137 && duration >= timeout_seconds)) )); then
+    # GNU timeout conventional exit codes can also originate in the job itself.
+    status=timeout
+    reason=timeout-exit-code
+fi
+publish_run "$status" "$rc" "$started_at" "$(date -u -d "@$end_epoch" --iso-8601=seconds)" "$duration" "$reason"
 exit "$rc"

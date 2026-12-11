@@ -89,13 +89,14 @@ cron_matches() {
 }
 
 launch_job() {
-    local job=$1 script=$2 user=$3 timeout_s=$4 stamp=$5 interval_s=$6 due=$7 token=$8 safe unit
+    local job=$1 script=$2 user=$3 timeout_s=$4 stamp=$5 interval_s=$6 due=$7 token=$8 telemetry=$9 expected=${10} safe unit run_id
+    IFS= read -r run_id < /proc/sys/kernel/random/uuid || return 1
     safe=${job//[^a-zA-Z0-9_.-]/-}
     unit="server-tools-job-${safe}-${stamp}"
     if command -v systemd-run >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-        systemd-run --quiet --collect --unit="$unit"             /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s" "$due" "$token" || return 1
+        systemd-run --quiet --collect --unit="$unit"             /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s" "$due" "$token" "$stamp" "$run_id" "$telemetry" "$expected" || return 1
     else
-        nohup /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s" "$due" "$token"             >/dev/null 2>&1 </dev/null 8>&- 9>&- &
+        nohup /usr/bin/bash "$job_runner" "$job" "$script" "$user" "$timeout_s" "$interval_s" "$due" "$token" "$stamp" "$run_id" "$telemetry" "$expected"             >/dev/null 2>&1 </dev/null 8>&- 9>&- &
     fi
 }
 
@@ -107,7 +108,7 @@ last=$(cat "$last_file" 2>/dev/null || echo $((now_min-60)))
 (( last <= now_min )) || last=$((now_min-60))
 (( now_min-last <= 86400 )) || last=$((now_min-86400))
 
-while IFS='|' read -r job group schedule delay timeout_s run_user script; do
+while IFS='|' read -r job group schedule delay timeout_s run_user script service telemetry expected; do
     [[ -n "$job" && "${job:0:1}" != "#" ]] || continue
     [[ "$job" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || continue
     group_enabled "$group" || continue
@@ -130,6 +131,8 @@ while IFS='|' read -r job group schedule delay timeout_s run_user script; do
     [[ "$last_slot" =~ ^[0-9]{1,12}$ ]] || last_slot=0
 
     token=$(jq -er --arg job "$job" '.launch_tokens[$job] // empty' <<< "$configuration") || continue
+    if bool_true "$(override_value "$job" run_telemetry)"; then telemetry=true; else telemetry=false; fi
+    expected=$(override_value "$job" expected_duration_s)
     source=$(jq -er --arg job "$job" '.delay_plans[$job].source' <<< "$configuration") || continue
     interval_s=$(jq -r --arg job "$job" '.intervals[$job] // "null"' <<< "$configuration")
     if [[ "$source" == auto ]]; then
@@ -141,7 +144,7 @@ while IFS='|' read -r job group schedule delay timeout_s run_user script; do
         while (( slot > lower && slot > last_slot )); do
             if cron_matches "$schedule" "$slot"; then
                 due=$((slot+offset))
-                if launch_job "$job" "$script" "$run_user" "$timeout_s" "$slot" "$interval_s" "$due" "$token"; then
+                if launch_job "$job" "$script" "$run_user" "$timeout_s" "$slot" "$interval_s" "$due" "$token" "$telemetry" "$expected"; then
                     printf '%s\n' "$slot" > "$job_state/last-scheduled"
                     printf '%s\n' "$now" > "$job_state/last-launch"
                     rm -f -- "$pending"
@@ -182,7 +185,7 @@ while IFS='|' read -r job group schedule delay timeout_s run_user script; do
         read -r pending_slot due < "$pending" || true
         if [[ "$pending_slot" =~ ^[0-9]+$ && "$due" =~ ^[0-9]+$ ]] && (( pending_slot > last_slot && now >= due )); then
             interval_s=$(jq -r --arg job "$job" '.intervals[$job] // "null"' <<< "$configuration")
-            if launch_job "$job" "$script" "$run_user" "$timeout_s" "$pending_slot" "$interval_s" "$due" "$token"; then
+            if launch_job "$job" "$script" "$run_user" "$timeout_s" "$pending_slot" "$interval_s" "$due" "$token" "$telemetry" "$expected"; then
                 printf '%s\n' "$pending_slot" > "$job_state/last-scheduled"
                 printf '%s\n' "$now" > "$job_state/last-launch"
                 rm -f "$pending"
