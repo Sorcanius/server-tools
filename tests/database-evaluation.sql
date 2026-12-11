@@ -182,3 +182,105 @@ BEGIN
 END $$;
 ROLLBACK;
 \echo 'Central counter evaluation checks passed'
+
+
+-- Independent synthetic PVE observers. No actual infrastructure data.
+CREATE TABLE eval_fixture."monitoring-proxmox" (
+    time timestamptz,device_id text,event_id text,db_version integer,exit_code integer,
+    collection_status text,cluster_id text,component_status text,quorate boolean,
+    violations text,nodes text,guests text,ha text,ceph text,tasks text
+);
+CREATE TABLE eval_fixture."monitoring-proxmox-storage" (
+    time timestamptz,device_id text,event_id text,db_version integer,exit_code integer,
+    collection_status text,cluster_id text,component_status text,quorate boolean,
+    violations text,storages text
+);
+SELECT server_tools_eval.refresh_sources('eval_fixture','hyphen');
+BEGIN;
+INSERT INTO eval_fixture."monitoring-proxmox"
+ (time,device_id,event_id,db_version,exit_code,collection_status,cluster_id,component_status,
+ quorate,violations,nodes,guests,ha,tasks)
+VALUES
+ (now()-interval '10 minutes','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','pve-a1',3,0,'ok','test-cluster',
+ '{"cluster":"ok","resources":"ok","ha":"ok","tasks":"ok"}',true,
+ '[{"metric":"node_online","target":"node-x","node":"node-x","severity":"error","value":false}]',
+ '[{"name":"node-x","online":false}]',
+ '[{"vmid":100,"type":"lxc","name":"fixture","node":"node-x","uid":"guest-uid"}]','[]',
+ '[{"upid":"UPID:fixture","task_node":"node-x","task_type":"vzmigrate","guest_id":"100","start_epoch_s":1,"end_epoch_s":null,"outcome":"running"}]'),
+ (now()-interval '9 minutes','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','pve-b1',3,0,'ok','test-cluster',
+ '{"cluster":"ok","resources":"ok","ha":"ok","tasks":"partial"}',true,
+ '[{"metric":"node_online","target":"node-x","node":"node-x","severity":"error","value":false}]',
+ '[{"name":"node-x","online":false}]',
+ '[{"vmid":100,"type":"lxc","name":"fixture","node":"node-y","uid":"guest-uid"}]','[]',
+ '[{"upid":"UPID:fixture","task_node":"node-x","task_type":"vzmigrate","guest_id":"100","start_epoch_s":1,"end_epoch_s":2,"outcome":"ok"}]'),
+ (now()-interval '8 minutes','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','pve-partial',3,0,'partial','test-cluster',
+ '{"cluster":"unknown","resources":"ok","ha":"unknown","tasks":"unknown"}',null,'[]',
+ null,'[]',null,null),
+ (now()-interval '7 minutes','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','pve-recovered',3,0,'ok','test-cluster',
+ '{"cluster":"ok","resources":"ok","ha":"ok","tasks":"ok"}',true,'[]',
+ '[{"name":"node-x","online":true}]',
+ '[{"vmid":100,"type":"lxc","name":"fixture","node":"node-y","uid":"guest-uid"}]','[]','[]'),
+ (now()-interval '7 minutes'+interval '1 second','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','pve-recur',3,0,'ok','test-cluster',
+ '{"cluster":"ok","resources":"ok","ha":"ok","tasks":"ok"}',true,
+ '[{"metric":"node_online","target":"node-x","node":"node-x","severity":"error","value":false}]',
+ '[{"name":"node-x","online":false}]','[]','[]','[]'),
+ (now()-interval '7 minutes'+interval '1 second','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','pve-tie',3,0,'ok','test-cluster',
+ '{"cluster":"ok","resources":"ok","ha":"ok","tasks":"ok"}',true,'[]',
+ '[{"name":"node-x","online":true}]','[]','[]','[]');
+-- A repeated identical MQTT event cannot create another observation.
+INSERT INTO eval_fixture."monitoring-proxmox"
+SELECT * FROM eval_fixture."monitoring-proxmox" WHERE event_id='pve-b1';
+
+INSERT INTO eval_fixture."monitoring-proxmox"
+ (time,device_id,event_id,db_version,exit_code,collection_status,cluster_id,component_status,
+ quorate,violations,ceph)
+VALUES
+ (now()-interval '6 minutes','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','ceph-fault',3,0,'ok','test-cluster',
+ '{"cluster":"ok","ceph_status":"ok"}',true,
+ '[{"metric":"ceph_health","target":"osd.7","node":"node-y","severity":"warning","value":"CHECK_A"},{"metric":"ceph_health","target":"osd.7","node":"node-y","severity":"error","value":"CHECK_B"}]',
+ '{"health":"HEALTH_ERR","checks":[{"code":"CHECK_A","severity":"HEALTH_WARN","muted":false,"osd_ids":[7]},{"code":"CHECK_B","severity":"HEALTH_ERR","muted":false,"osd_ids":[7]}]}'),
+ (now()-interval '5 minutes','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','ceph-unknown',3,0,'partial','test-cluster',
+ '{"cluster":"ok","ceph_status":"unknown"}',true,'[]',null),
+ (now()-interval '4 minutes','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','ceph-recovered-a',3,0,'ok','test-cluster',
+ '{"cluster":"ok","ceph_status":"ok"}',true,
+ '[{"metric":"ceph_health","target":"osd.7","node":"node-y","severity":"error","value":"CHECK_B"}]',
+ '{"health":"HEALTH_ERR","checks":[{"code":"CHECK_B","severity":"HEALTH_ERR","muted":false,"osd_ids":[7]}]}');
+
+INSERT INTO eval_fixture."monitoring-proxmox-storage"
+VALUES
+ (now()-interval '3 minutes','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','storage-a',3,0,'ok','test-cluster',
+ '{"cluster":"ok","resources":"ok"}',false,
+ '[{"metric":"quorum","target":"test-cluster","severity":"critical","value":false},{"metric":"storage_availability","target":"test-store","node":"node-x","severity":"error","value":"offline"}]',
+ '[{"storage":"test-store","node":"node-x","status":"offline"}]'),
+ (now()-interval '2 minutes','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','storage-b',3,0,'ok','test-cluster',
+ '{"cluster":"ok","resources":"ok"}',true,'[]',
+ '[{"storage":"test-store","node":"node-y","status":"available"}]');
+-- Another node's healthy storage cannot clear node-x's storage fault.
+
+DO $$
+BEGIN
+ IF (SELECT count(*) FROM server_tools_eval.v_pve_fault_history WHERE metric='node_online')<>2
+    OR (SELECT duration_s FROM server_tools_eval.v_pve_fault_history
+        WHERE metric='node_online' AND ended_at IS NOT NULL) IS DISTINCT FROM 180::bigint
+    OR (SELECT recovery_observer_id FROM server_tools_eval.v_pve_fault_history
+        WHERE metric='node_online' AND ended_at IS NOT NULL) IS DISTINCT FROM 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    OR (SELECT count(*) FROM server_tools_eval.v_pve_current_faults WHERE metric='node_online')<>1
+    OR NOT EXISTS (SELECT 1 FROM server_tools_eval.v_pve_fault_points WHERE metric='node_online' AND contradictory)
+ THEN RAISE EXCEPTION 'PVE observer consolidation/recovery/tie failed'; END IF;
+ IF (SELECT count(*) FROM server_tools_eval.v_pve_current_faults WHERE metric='ceph_health')<>1
+    OR (SELECT fault_code FROM server_tools_eval.v_pve_current_faults WHERE metric='ceph_health') IS DISTINCT FROM 'CHECK_B'
+    OR (SELECT affected_node FROM server_tools_eval.v_pve_current_faults WHERE metric='ceph_health') IS DISTINCT FROM 'node-y'
+ THEN RAISE EXCEPTION 'Ceph independent check recovery failed'; END IF;
+ IF EXISTS (SELECT 1 FROM server_tools_eval.v_pve_current_faults WHERE metric='quorum')
+    OR NOT EXISTS (SELECT 1 FROM server_tools_eval.v_pve_current_faults WHERE metric='storage_availability' AND affected_node='node-x')
+ THEN RAISE EXCEPTION 'Quorum or node-scoped storage recovery failed'; END IF;
+ IF (SELECT count(*) FROM server_tools_eval.v_pve_tasks)<>1
+    OR (SELECT outcome FROM server_tools_eval.v_pve_tasks) IS DISTINCT FROM 'ok'
+    OR (SELECT count(*) FROM server_tools_eval.v_pve_guest_placement_changes)<>1
+    OR (SELECT observed_node FROM server_tools_eval.v_pve_guest_placement_changes) IS DISTINCT FROM 'node-y'
+ THEN RAISE EXCEPTION 'PVE task or guest placement dedup failed'; END IF;
+ IF EXISTS (SELECT 1 FROM server_tools_eval.v_current_faults WHERE service LIKE 'monitoring-proxmox%')
+ THEN RAISE EXCEPTION 'Observer device incorrectly attributed a PVE target fault'; END IF;
+END $$;
+ROLLBACK;
+\echo 'Central Proxmox consolidation checks passed'

@@ -7,4 +7,5 @@ CREATE SCHEMA IF NOT EXISTS server_tools_eval;
 \ir status.sql
 \ir counters.sql
 \ir incidents.sql
+\ir proxmox.sql
 COMMIT;
