@@ -106,7 +106,7 @@ Tested software revision: `112c73d16e13d237146e8fa63471b4443ffbfec4`. Framework 
 | --- | --- | --- |
 | T01 framework/checkout | Passed: sync, health-check, cron, configuration preservation; tracked executable-bit changes only, no local content changes. | Broader platform/lock tests separately. |
 | T02 scheduler/jitter | Partial: computed automatic offsets matched the deterministic formula; observed minutely starts within 0–1 s of the calculated due time and successful execution. | Multi-minute offsets, catch-up, local overrides and longer observation. |
-| T03 lifecycle | Partial: correlated running/success reports and manual runner invocation received; temporary per-job telemetry override removed after testing. | Failure/timeout/skip and remaining early-abort paths. |
+| T03 lifecycle | Partial: correlated running/success reports and manual runner invocation received; temporary per-job telemetry override removal attempted; a subsequent snapshot and continued lifecycle reports show it remained effective. | Failure/timeout/skip and remaining early-abort paths. |
 | T04 snapshots | Partial: complete snapshots with enabled/disabled jobs, effective delays and changed local telemetry setting received. | Periodic unchanged snapshot, malformed data, reboot/initial state and more local overrides. |
 | T05 receiver | Partial: automatic table/column creation and correlated reports verified. An INSERT failed initially with SQLSTATE 42703 for missing job_id; the three correlation columns later existed as TEXT and subsequent lifecycle records were received. Consistent with a schema-creation/INSERT race, not proven by a receiver trace. | Do not change receiver preemptively; monitor recurrence and document lost events. |
 | T06 SQL evaluation | Partial: PostgreSQL 15/TimescaleDB installation of the separate evaluation schema successful; reachability query returned usable live data; reporting role required explicit schema USAGE and view SELECT grants. | Job missing-status query runs but fails performance acceptance; other functional views not fully tested. |
@@ -118,7 +118,7 @@ Tested software revision: `112c73d16e13d237146e8fa63471b4443ffbfec4`. Framework 
 
 An anonymized live comparison confirms the initial dynamic view implementation is not suitable for frequent dashboard refresh. Full `v_job_missing_status` returned a small result set in approximately 55 s via the dashboard, with EXPLAIN (ANALYZE, BUFFERS, SETTINGS) measuring approximately 61.09 s in PostgreSQL. Repeated heartbeat-history processing, JSON conversion/extraction of common columns, nested per-job lookups, large buffer traffic and temporary spill are visible in the plan. Cron computation and JIT add cost but are not the primary explanation. A separate direct latest-heartbeat DISTINCT ON query using typed device_id, time, db_version, exit_code and category returned in 25.536 ms (planning 0.790 ms), using the existing device/time index and TimescaleDB SkipScan. This is a narrower query, not an end-to-end speedup measurement for the full job view. Raw deployment identifiers, query plans and configuration stay outside the public repository.
 
-Next implementation candidate (not yet implemented or approved for release):
+Initial implementation plan (partially exercised as operator-side previews; see subsequent checkpoint; not approved for release):
 
 - [ ] Preserve the existing source adapter contract while exposing typed common fields; use native indexed predicates where the physical columns exist, with compatible handling of missing optional columns. Avoid converting whole rows merely to filter common fields.
 - [ ] Compute reachability/configuration/online epochs once per relevant query and batch latest job evidence instead of rescanning history for each job. Verify actual EXPLAIN plans; avoid assuming a CTE alone resolves the bottleneck.
@@ -126,4 +126,46 @@ Next implementation candidate (not yet implemented or approved for release):
 - [ ] Re-run synthetic CI and live EXPLAIN (ANALYZE, BUFFERS, SETTINGS) on the same logical query and comparable data. Preserve history, event-time ordering, recovery semantics and optional-table compatibility. No arbitrary history truncation.
 - [ ] Add indexes, materialized views or incremental evaluation state only if measured evidence after query restructuring warrants them; make schema changes explicit operator-side migration steps. No sender-side DDL or unrequested receiver changes.
 
-Proposed performance acceptance targets (not yet confirmed by operator): current reachability <250 ms, current faults and job overview <500 ms, history <2 s on representative data. Do not treat these as universal guarantees. Suspend frequent refresh of expensive new views until retest. Further automatic service intervention/dashboard development remains deferred until the initial evaluation is usable. Resume with typed source/heartbeat and batched job evaluation optimization, not another installation or old-system diagnosis.
+Proposed performance acceptance targets (not yet confirmed by operator): current reachability <250 ms, current faults and job overview <500 ms, history <2 s on representative data. Do not treat these as universal guarantees. Suspend frequent refresh of expensive new views until retest. Further automatic service intervention remains deferred. The newer operator priority and next test are recorded below.
+
+
+### Receiver performance checkpoint (2026-12-12)
+
+Operator decision, 2026-12-12 (exact decision time not established): finish the existing installation and usable dashboard V3.1 first; investigate individual monitoring findings and historical delivery gaps afterwards. Optimize SQL only as far as necessary for practical dashboard operation at this stage. This changes work ordering, not fault semantics or release requirements. No approval to promote branches or enable automatic intervention.
+
+**Live receiver audit:** the V3 raw table inventory, common field types, device identity, current job configuration and lifecycle correlation were checked on the pilot receiver. All expected implemented source tables existed, active jobs had reports in the inspected 24-hour window, and no duplicate event IDs or UUID/FQDN conflicts were found within that window. Complete snapshots and correlated successful job runs were received. Historical cadence-gap candidates remain, including a storage observation coinciding with the known first-column INSERT failure. Some optional/rare-event columns are not yet present. The CPU job telemetry override is still effective according to later snapshots and lifecycle reports despite the attempted removal. Monitoring severities are observed findings, not proof of collector failure. These are bounded checks, not complete delivery or functional acceptance. No raw receiver changes are required for the next step.
+
+**Operator-side SQL previews:** baseline revision remains `112c73d16e13d237146e8fa63471b4443ffbfec4`. Updates 1–4 were executed on the live receiver and EXPLAIN results obtained. These are not yet integrated into the generic repository installer; full functional equivalence and CI are outstanding. No new indexes, persistent materialized views, source table changes or sender DDL were used.
+
+| Step | Change | Measured result |
+| --- | --- | --- |
+| 1 | Typed adapter (`v_events_typed`, `v_valid_events_typed`), compatible legacy projection, native common-field predicates with fallback for absent columns, batched job evidence. | `v_job_missing_status`: 61.09 s to 11.148099 s. |
+| 2 | Reuse reachability inside online-epoch/job missing-status evaluation, reduce repeated heartbeat joins. | Same job query: 5.935969 s. |
+| 3 | Direct typed heartbeat latest-time DISTINCT ON, retrieve full tied rows only afterwards and retain deterministic event_id/body ordering. | `v_device_reachability`: 813.100 ms (previous approx. 1338 ms); heartbeat lookup approx. 1.055 ms. Direct validated heartbeat test with warm cache: 0.597 ms, SkipScan on both chunks. |
+| 4 | Materialize latest valid config once per reachability query, derive heartbeat expectation from that result. | Reachability: 292.829 ms; snapshot validation approx. 291 ms. |
+| 5 | Materialize PVE fault points once for history and recovery lookup; materialize CPU intervals with same/next 15-minute bucket keys for equijoin plus original exact time and validity predicates. | Candidate prepared, installation and live measurement NOT confirmed. |
+
+These measurements are workload-specific and cache-sensitive. Same result row counts do not prove semantic equivalence. Step 3/4 previews used a deployment-specific direct heartbeat reference; generic integration must retain operator-selected schema/naming, absent optional sources and PostgreSQL without TimescaleDB. Use a generated source-specific typed heartbeat adapter with an empty/fallback projection as needed, not a hardcoded deployment schema. Keep event-time validity, tie breaking and prior view contracts. Step 5 does not change window lengths, weighting, coverage requirements or severity thresholds. An interval ending in bucket B can contribute to endpoints in B or B+15 min only, since the original strict end_time > endpoint - window predicate and maximum window of 900 s remain. No history truncation.
+
+**Latest blocking measurement after step 4:** combined EXPLAIN (ANALYZE, BUFFERS, SETTINGS) of reachability, current faults, monitored services, PVE current faults and job overview took 307.640463 s (100 rows). Approximate append-child durations: PVE faults 203.1 s, current faults 96.1 s; remaining three much smaller. Planning 454 ms, JIT approx. 5.16 s. Large temporary spills and repeated PVE fault-point evaluation for recovery lookup are visible; CPU rolling interval range join is another optimization candidate. Combined child timings are not isolated benchmarks. Do not enable frequent refresh of the expensive views yet.
+
+**Resume here, not with raw data audits or reinstall:**
+
+- [ ] Determine whether preview 5 was applied; if not, review and apply once as evaluation-schema owner with rollback available. Recheck the two fault views using the query below. Retain all history and exact validity/normal-evidence semantics.
+- [ ] If still too slow, isolate remaining expensive subplans; compare separately, consider materializing shared computations within queries and safe typed access. Snapshot validation currently dominates reachability and grows with history; evaluate candidate-first validation only if needed. Avoid arbitrary retention cutoffs and unrequested persistence/DDL.
+- [ ] Integrate tested previews generically into `database/sources.sql`, `status.sql`, `job-expectations.sql`, `counters.sql` and `proxmox.sql` as applicable. Preserve source adapter API and dependent view output types/ordering; validate both naming modes, missing tables/columns, invalid/latest snapshots, duplicate events, tie cases, legacy events, disabled/offline jobs, DST, CPU bucket boundaries/coverage, PVE contradictory reports and recovery. Run synthetic SQL tests/CI, compare semantic results against baseline and repeat live measurements. No full equivalence or release claim yet.
+- [ ] Dashboard V3.1: preserve existing operator-export appearance and existing history/maintenance panels. Top sectors only active Warning/Error/Critical: own-device aggregation, then individual problems. Neutral offline alone never triggers these sectors; expected-active services on offline devices remain critical. Separate PVE target faults until mapping exists; never assign guest fault to observer. Regular device inventory includes offline up to 30 days, then separate long-term list. Add filterable expected/observed services, jobs, PVE, history/frequency. Frequency-derived alarms and structured action-history remain unimplemented; do not imply otherwise. Use a measured safe refresh cadence; expensive history panels can be collapsed/on demand. Final layout and import acceptance remain open.
+- [ ] After usable dashboard installation, investigate audit findings and complete controlled offline/recovery/failure/timeout/skip, PVE multi-observer, longer operation and broader rollout tests. No automatic remediation or branch promotion without approval.
+
+Next measurement (once, not auto-refresh):
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS, SETTINGS)
+SELECT 'current_faults' AS section, to_jsonb(v) AS data
+FROM server_tools_eval.v_current_faults v
+UNION ALL
+SELECT 'pve_current_faults', to_jsonb(v)
+FROM server_tools_eval.v_pve_current_faults v;
+```
+
+The operator-side preview SQL and rollback files were delivered in the development conversation; they are not canonical installation files. Raw plans, private source schema names and deployment-specific configurations are intentionally not published. This checkpoint is documentation only; no code integration, database migration, dashboard import or new CI result is asserted.
