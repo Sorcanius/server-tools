@@ -83,7 +83,7 @@ Architektur, Intervalle, Auswertungsregeln, Performanceziele und offene Tests: [
 - [ ] Vollständiger effektiver Job-/Dienstkonfigurationssnapshot bei Start, Änderung und periodisch (stündlicher Default, lokal überschreibbar).
 - [ ] [Monitoring](monitoring.md): neutrale Geräte-Offline-Semantik, Dienst-Sollzustand, monitoring_only als sicherer Standard, maximal ein freigegebener Eingriff je Störung, Aktionshistorie und Deaktivierungsprozess.
 - [ ] Empfängervertrag, zentrale Auswertung und kontrollierte Abnahmetests; keine automatische DDL oder Freigabe.
-- [ ] Noch separat konzeptionell besprechen: Benachrichtigungen und endgültige Dashboard-Struktur V3.1.
+- [ ] Noch separat konzeptionell besprechen: Benachrichtigungen. Dashboard-Umfang V3.1 bestätigt (2026-12-12): bisheriges Dashboard plus bereits besprochene Ergänzungen; technische Umsetzung und Abnahme bleiben offen.
 
 Der aktuelle Implementierungsstand ist in den verlinkten Entwicklungsabschnitten dokumentiert; Live-Abnahme und Freigabe bleiben offen.
 
@@ -186,6 +186,24 @@ Approved by operator, 2026-12-12 (exact decision time unknown; subsequent to the
 | Data quality | `data_quality`, `identity_conflicts` | Explicit validation, distinguish missing/invalid UUID and legacy contract records. |
 
 The initial local dashboard-interface SQL draft is not installed or part of the generic installer. No finished V3.1 JSON/import has yet been confirmed. The existing V3 export remains the layout/style baseline. Preserve previous dashboard functions while migrating all direct accesses to the interface; log each unavailable field as a concrete database backlog item during panel work.
+
+### Rollout and version compatibility (2026-12-12)
+
+Approved operator decisions, 2026-12-12 (exact decision time not established). Keep the rollout simple (KISS); these are target requirements, not claims of implementation or release acceptance.
+
+- Three independently installable, versionable and updatable components: decentralized server-tools, central database evaluation, and Grafana dashboard. A normal update of any component must not require simultaneous updates of the others. Keep the existing repository and release channels; no additional repository or orchestration system is required.
+- The operator's promotion to the assigned release branch is the rollout authorization: `development` for development installations, `testing` for integration/test installations, `main` for production. On the next regular update run, fetch and apply the approved changes automatically without a second routine installation approval or separate maintenance window. The normal update interval is one hour (3600 seconds); preserve documented local configuration overrides and opt-in, existing security boundaries and explicit launcher-update procedure. Do not make database installation a sender-side operation or grant senders DDL permissions. Existing local settings, persistent state and raw history must survive updates.
+- Aim for compatibility in both directions across component versions and arbitrary routine update order. Older senders and queued events must remain usable with newer receivers; newer senders should preserve existing contracts and older receivers should tolerate additive fields/extensions where feasible. Existing dashboard view/function contracts remain stable; newer dashboards on older databases should retain existing functionality where possible. New panels may lack data or fail in development until their documented database interfaces are implemented. Do not disguise missing data as healthy or claim full release readiness before required interfaces pass acceptance.
+- Prefer additive changes and, where needed, parallel versioned interfaces. Unavoidable incompatible changes are permitted as planned exceptions: explain the reason and effects, identify affected components, coordinate order and timing with the operator, allow enough time for migration/testing, and plan a safe recovery path appropriate to the change. Do not put such changes into automatic rollout before explicit coordinated approval. No fixed compatibility support period or exhaustive version matrix is required at this stage.
+- KISS initial update failure handling: log failures and report them centrally via existing monitoring where available. Preserve the last usable state where feasible; retry at the next regular update run only if safe, retaining existing configured framework retry and integrity protections. Database migrations must fail safely and be repeatable or have a documented recovery procedure. No general automatic rollback system, separate update orchestrator or extra approval service for now.
+- Minimal update monitoring: report the actually installed/applied version, time and result of the last update, including failure; distinguish a fetched revision from a successfully applied revision. Reuse existing monitoring and version metadata rather than building a separate platform. Existing tests, applicable integration acceptance and the operator's manual branch promotion remain the release gates. KISS does not waive the existing checks listed above.
+
+Implementation status and follow-up:
+- [ ] Check existing sender sync, retry, revision reporting and failure telemetry against these rules; extend only missing behavior.
+- [ ] Define and implement independent database and dashboard update entry points, version/application status and safe update paths. The existing explicit receiver-side SQL install and dashboard import are not yet an automatic update mechanism.
+- [ ] Verify mixed-version compatibility, safe failure/retry, local configuration and data preservation, and successful update reporting with existing test mechanisms. Plan incompatible releases individually when needed.
+
+Dashboard V3.1 scope remains the existing dashboard plus previously agreed additions; no new scope decision is needed. Continue dashboard development now; the rollout implementation tasks above and deferred performance work do not block layout development. Existing integration/release requirements remain in force.
 
 **Resume here: dashboard V3.1, not further performance tuning or reinstall.**
 
