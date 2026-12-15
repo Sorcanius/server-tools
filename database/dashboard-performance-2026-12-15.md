@@ -74,16 +74,40 @@ Abbruch: SQLSTATE 57014, canceling statement due to user request; PL/pgSQL inlin
 - P2: Panels 15, 16, 38, 39, 42 (ca. 4–6 s); aktuelle Störungen und Job-Konfiguration aus Zeiträumen, Messwerte und Buckets zeitlich begrenzen.
 - Panel 10 mit 20.579 ms ist entgegen dem anfänglichen Verdacht kein vorrangiges Laufzeitproblem. Schnelle Abfragen erhalten und auf Regressionen prüfen.
 
-## Bestätigte Soll-Richtung (2026-12-15)
+## Bestätigte Architekturentscheidung (2026-12-15; Uhrzeit unbekannt)
 
-Möglichst alle zustandsbezogenen Dashboard-Abfragen auf die bestehende Zeitraumtabelle calc_state_periods umstellen. Keine zusätzliche Zwischentabelle, solange diese ausreicht. Rohdaten bleiben Quelle und werden für tatsächlich benötigte Einzelmesswerte/Ereignisse oder die inkrementelle Berechnung genutzt. Normale Zustände mitführen; aktueller Zustand aus geeigneten offenen Zeiträumen, Historie über Intervallüberlappung. Fehlende/ungültige Meldungen nicht als Normalzustand interpretieren. Ausbleibende Heartbeats und zeitabhängige Job-Fristen auch ohne neue Meldung korrekt berücksichtigen. Bestehende Dashboard-Verträge, Beobachter-/Zielidentität, Gültigkeitsregeln und Konfigurationswechsel bewahren. Keine willkürliche Verkürzung der Historie oder neue erfundene Zustände. Diese Soll-Entscheidung ist noch nicht implementiert.
+Die Zeitraumtabelle `calc_state_periods` ist zunächst die einzige persistente berechnete Datenbasis für Zustände und deren Historie. Diese ausdrückliche Entscheidung konkretisiert die bisherige Vorgabe, möglichst viele Dashboard-Abfragen auf die Zeittabelle umzustellen.
 
-## Nächste Schritte und Abnahme
+- Alle für die zustandsbezogene Auswertung benötigten Informationen zunächst in der Zeittabelle abbilden, einschließlich Normalzuständen, Konfiguration, Identität, Inventar, Job-Zuständen und Proxmox-Zielzuständen. Fehlende benötigte Attribute zuerst dort ergänzen.
+- Jeder fachliche Zustand besitzt einen Gültigkeitsbeginn (`started_at`, von) und ein Gültigkeitsende (`ended_at`, bis). Solange er fortbesteht oder noch kein gültiger Nachfolgezustand vorliegt, bleibt das Ende offen (NULL). Bei einem fachlichen Wechsel wird der vorherige Zeitraum geschlossen und der neue begonnen. Unveränderte Zustände sollen nicht allein durch neue Beobachtungen unnötig aufgeteilt werden; benötigte Evidenz bleibt erhalten.
+- Aktuelle Abfragen wählen ausschließlich den letzten relevanten Stand je vollständigem fachlichem Schlüssel: insbesondere Geräte-/Zielidentität, Zustandstyp, Service, Metrik und Target, soweit für den jeweiligen Typ relevant. Zeitliche Gültigkeit und eindeutige Reihenfolge beachten; bei mehreren Kandidaten deterministisch den jüngsten gültigen wählen. Ein geschlossener letzter Zeitraum darf nicht als aktuell gültig ausgegeben werden, wenn seine Gültigkeit bereits beendet ist. Historische Abfragen nutzen Intervallüberlappung.
+- Gemeinsame, möglichst schlanke Basis-Views auf der Zeittabelle sind zulässig; sie dienen der Projektion, Filterung und Wiederverwendung einheitlicher SQL-Schnittstellen. Keine erneute umfangreiche Zustandsrekonstruktion bei jedem Dashboard-Aufruf. Bestehende Basis-Views bevorzugt weiterverwenden.
+- Keine separate aktuelle Zustandstabelle, zusätzliche persistente Zwischentabelle oder materialisierte View als vorsorgliche Optimierung. Eine separate Zustandstabelle erst erwägen, wenn Messungen nach dem Umbau zeigen, dass die Zeittabelle allein nicht mehr ausreicht. Einführung erst nach einer neuen Entscheidung des Eigentümers.
+- Rohdaten bleiben unveränderte Primärquelle für den inkrementellen Berechnungsjob und tatsächlich benötigte Originalmessreihen/Einzelereignisse. Berechnete Zustandsinformationen zunächst in der Zeittabelle ablegen; keine zweite Zustandsablage. Bei echten Einzelmessungen und Ereignissen keine künstlichen Zustandswechsel erfinden.
+- Fehlende/ungültige Meldungen nicht als Normalzustand interpretieren. Ausbleibende Heartbeats und zeitabhängige Job-Fristen auch ohne neue Meldung korrekt berücksichtigen. Bestehende Dashboard-Verträge, Beobachter-/Zielidentität, Gültigkeitsregeln und Konfigurationswechsel bewahren. Keine willkürliche Verkürzung der Historie oder neue erfundene Zustände.
 
-1. Tatsächliche Struktur, Schlüssel, Zeitspalten, Indizes, Zustandstypen, Aktualisierung und Vollständigkeit von calc_state_periods sowie die Abhängigkeiten der betroffenen Dashboard-Views/Funktionen gesammelt prüfen. Mit versionierter Auswertung und bestehender Dokumentation abgleichen.
-2. Panel 12 zuerst isoliert umbauen und gegen alte Ergebnisse testen (Zeitgrenzen, Zustandswechsel, Offline ohne neue Meldung, Gerätefilter, normale Phasen). Danach Proxmox-Block nach gemeinsamer Ursache gruppieren; keine pauschalen Indexänderungen ohne Planbefund.
-3. Übrige langsame Abfragen nach gemeinsamen Quellen gruppieren; Datenbasis für Einzelmesswerte nur bei Bedarf ergänzen. Fachliche Semantik und vollständige Historie beibehalten.
-4. Benchmark robust wiederaufnehmen: einzelne Abfragen/kleine Gruppen mit begrenzter Laufzeit und unabhängig dauerhaft gesicherten Ergebnissen; Abbrüche als solche markieren. Vergleich mit gleicher Testspanne und vergleichbaren Bedingungen. Keine unkontrollierten parallelen Vollbenchmarks auf der produktiven Datenbank. Datenaufnahme und Aktualisierungsrückstand parallel beobachten.
-5. Pläne (zunächst EXPLAIN ohne ANALYZE, dann kontrolliert ANALYZE/BUFFERS), Ergebnisgleichheit, Laufzeit, Aktualisierungsaufwand und schnelle Panels als Regressionen prüfen. Danach verbleibende Abfragen 47–65 vervollständigen. Es gibt noch keine bestätigten Performance-Verbesserungen oder Laufzeitziele.
+Diese Entscheidung ist ein bestätigter Soll-Stand, kein Nachweis der Umsetzung oder Freigabe. Die ältere versionierte SQL-Vorschau unter database/ bleibt bis zur gezielten Migration unverändert.
+
+## Verbindliche Umsetzungsreihenfolge (2026-12-15)
+
+Die Abhängigkeitsanalyse dient dazu, gemeinsame Datenzugriffe vor einzelnen Panels zu optimieren. Vor dem Umbau je Bereich tatsächliche Definitionen, Zustandstypen, Schlüssel, Zeitspalten, Indizes, Vollständigkeit und Aktualität der Zeittabelle mit dem versionierten Stand abgleichen. Je Schritt fachliche Ergebnisgleichheit und Laufzeit kontrollieren.
+
+| Reihenfolge | Bereich | Maßnahme |
+| ---: | --- | --- |
+| 1 | Gemeinsame Availability-Basis | Erreichbarkeit aus `availability` beziehen; `v_device_reachability` und abhängige Geräteübersicht auf schlanke Zugriffe auf die Zeittabelle umstellen. |
+| 2 | Heartbeat-Zustandsverlauf | `f_dashboard_heartbeat_state` (Panel 12) auf Gültigkeitsintervalle umstellen; Zeitgrenzen, Gerätefilter, normale Phasen, Karenzzeit, Offline ohne neue Meldung und Aktualisierungsrückstand prüfen. |
+| 3 | Git- und Identitätswechsel | Identitätszeiträume (`identity`) für Panels 18 und 30 nutzen. |
+| 4 | Gemeinsame Proxmox-Störungshistorie | `pve_fault` als Basis für aktuelle Zielstörungen, Historie und Fehlerhäufigkeit (Panels 40, 47, 48); Severity, Zielschlüssel und Wiederherstellung korrekt erhalten. |
+| 5 | Proxmox-Inventar und Platzierung | `pve_object` für jüngsten Objektstand und Platzierungswechsel (Panels 49, 50); fehlende benötigte Zustandsattribute in der Zeittabelle ergänzen. |
+| 6 | Job-Zustände und deren Speicherung | Konfiguration, Ausführungen, Meldefristen und technische Zustände aus der Zeittabelle lesen; unnötige Aufteilung fachlich unveränderter `job_reporting`-Zeiträume gesondert untersuchen und reduzieren, ohne benötigte Evidenz/Fristen zu verlieren. |
+| 7 | Verbleibende Rohdatenabfragen | Unter anderem Heartbeat-Abstände, Uptime, Zählwerte und Proxmox-Tasks effizient auswerten; Zeitfilter früh anwenden, erforderliche Vorgänger und Deduplizierung erhalten. Zustandsanteile zuerst in die Zeittabelle verlagern. |
+| 8 | Nicht mehr benötigte Subviews | Abhängigkeiten erneut prüfen und redundante Logik identifizieren; keine Entfernung ohne Prüfung der Verbraucher und Schnittstellen. |
+| 9 | Vollständiger Vergleichsbenchmark | Gleiche Testspanne und vergleichbare Bedingungen; verbleibende Abfragen 47–65 vervollständigen. Prüfen, ob die Zeittabelle allein ausreicht; erst bei nachgewiesenem Bedarf über separate Zustandstabelle entscheiden. |
+
+## Abnahme und Benchmark-Verfahren
+
+- Einzelne Abfragen oder kleine Gruppen mit begrenzter Laufzeit und unabhängig dauerhaft gesicherten Ergebnissen; Abbrüche als solche markieren. Keine unkontrollierten parallelen Vollbenchmarks auf der produktiven Datenbank. Datenaufnahme und Aktualisierungsrückstand parallel beobachten.
+- Pläne zunächst mit EXPLAIN ohne ANALYZE, anschließend kontrolliert ANALYZE/BUFFERS prüfen. Ergebnisgleichheit, Laufzeit, Aktualisierungsaufwand und schnelle Panels als Regressionen prüfen. Keine pauschalen Indexänderungen ohne Planbefund.
+- Es gibt noch keine bestätigten Performance-Verbesserungen oder Laufzeitziele. Die Reihenfolge und der Verzicht auf eine separate Zustandstabelle sind dokumentierte Entwicklungsentscheidungen.
 
 Keine produktive DDL, keine SQL-Codeänderung und keine Tests im Rahmen dieser Dokumentation.
