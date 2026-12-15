@@ -2,6 +2,7 @@
 
 - Vor Änderungen README.md, AGENTS.md aus main (soweit vorhanden) und development sowie relevante Dokumentation lesen. Bei abweichenden Regeln gilt die strengere Regel.
 - Jede schreibende Aktion erfordert ausdrückliche Zustimmung des Repository-Eigentümers.
+- Codex-Läufe und zusätzliche Agenten nur nach vorheriger, ausdrücklicher Freigabe des Eigentümers für den jeweiligen Einsatz starten oder beauftragen. Ein bestehender Auftrag, ein Repository-Eintrag oder eine Übergabe ist keine pauschale Freigabe für weitere Agenten.
 - Versionierte Inhalte ausschließlich auf development ändern. Repository und Zielbranch vor jeder Schreiboperation prüfen und development explizit angeben. Bei unklarem Ziel oder fehlender Prüfung abbrechen; niemals implizit den Default-Branch verwenden.
 - testing und main sind strikt read-only für KI-Assistenten. Ausschließlich der Eigentümer übernimmt Änderungen von development nach testing und anschließend nach main.
 - Keine Branch-Löschungen, Force-Pushes, Änderungen an Schutzregeln oder Merges in testing/main. Pull Requests zur Nutzerfreigabe nur nach ausdrücklicher Zustimmung.
