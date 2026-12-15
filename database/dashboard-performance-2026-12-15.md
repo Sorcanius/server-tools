@@ -1,6 +1,6 @@
 # Dashboard-Performance: abgebrochener Ausgangsbenchmark 2026-12-15
 
-Status: Entwicklungsbefund und bestätigte Soll-Richtung, keine implementierte oder freigegebene Änderung. Quelle: vom Betreiber bereitgestelltes PostgreSQL-NOTICE-Protokoll eines realen Dashboard-Benchmarks; anonymisierte Software-Messwerte ohne Geräte-, Netzwerk- oder Zugangsdaten. Entscheidungsdatum: 2026-12-15 (genaue Uhrzeit unbekannt).
+Status: Ausgangsbenchmark, bestätigte Soll-Architektur und Fortschrittsprotokoll der Betreiber-Referenzimplementierung. Schritte 1–4 lokal umgesetzt und gemessen; Schritt 5 vorbereitet. Keine Übernahme der lokalen SQL-Implementierung in den versionierten Installer und keine Release-Freigabe. Quelle: vom Betreiber bereitgestelltes PostgreSQL-NOTICE-Protokoll eines realen Dashboard-Benchmarks; anonymisierte Software-Messwerte ohne Geräte-, Netzwerk- oder Zugangsdaten. Entscheidungsdatum: 2026-12-15 (genaue Uhrzeit unbekannt).
 
 ## Kontext und Abgrenzung
 
@@ -84,9 +84,10 @@ Die Zeitraumtabelle `calc_state_periods` ist zunächst die einzige persistente b
 - Gemeinsame, möglichst schlanke Basis-Views auf der Zeittabelle sind zulässig; sie dienen der Projektion, Filterung und Wiederverwendung einheitlicher SQL-Schnittstellen. Keine erneute umfangreiche Zustandsrekonstruktion bei jedem Dashboard-Aufruf. Bestehende Basis-Views bevorzugt weiterverwenden.
 - Keine separate aktuelle Zustandstabelle, zusätzliche persistente Zwischentabelle oder materialisierte View als vorsorgliche Optimierung. Eine separate Zustandstabelle erst erwägen, wenn Messungen nach dem Umbau zeigen, dass die Zeittabelle allein nicht mehr ausreicht. Einführung erst nach einer neuen Entscheidung des Eigentümers.
 - Rohdaten bleiben unveränderte Primärquelle für den inkrementellen Berechnungsjob und tatsächlich benötigte Originalmessreihen/Einzelereignisse. Berechnete Zustandsinformationen zunächst in der Zeittabelle ablegen; keine zweite Zustandsablage. Bei echten Einzelmessungen und Ereignissen keine künstlichen Zustandswechsel erfinden.
+- **Live-Ergänzung (bestätigt am 2026-12-15; Uhrzeit unbekannt):** Jede zustandsbezogene aktuelle oder historische Dashboard-Abfrage ergänzt bei Bedarf den noch nicht verarbeiteten Zeitraum vom jeweils relevanten, gültigen `refresh_cursor` bis zum Abfragezeitpunkt bzw. Ende des abgefragten Zeitfensters aus den Rohdaten. Vorberechnete Historie nicht erneut auswerten. Notwendige Anker aus der Zeittabelle und Grenzwerte einbeziehen; Übergang lückenlos und dedupliziert halten. Neue Geräte, Konfigurationswechsel und rein zeitabhängige Übergänge berücksichtigen. Verspätete Meldungen mit Ereigniszeit vor dem Cursor erfordern die überlappende Delta-Verarbeitung; deren unmittelbare Sichtbarkeit ist nicht generell garantiert. Ungültige Cursor oder unvollständige Initialisierung ausdrücklich behandeln, keine stillschweigende Vollständigkeitsbehauptung.
 - Fehlende/ungültige Meldungen nicht als Normalzustand interpretieren. Ausbleibende Heartbeats und zeitabhängige Job-Fristen auch ohne neue Meldung korrekt berücksichtigen. Bestehende Dashboard-Verträge, Beobachter-/Zielidentität, Gültigkeitsregeln und Konfigurationswechsel bewahren. Keine willkürliche Verkürzung der Historie oder neue erfundene Zustände.
 
-Diese Entscheidung ist ein bestätigter Soll-Stand, kein Nachweis der Umsetzung oder Freigabe. Die ältere versionierte SQL-Vorschau unter database/ bleibt bis zur gezielten Migration unverändert.
+Diese Entscheidung ist ein bestätigter Soll-Stand. Der nachstehende Fortschritt dokumentiert die lokal bestätigte Teilumsetzung, nicht die Freigabe. Die ältere versionierte SQL-Vorschau unter database/ bleibt bis zur gezielten Migration unverändert.
 
 ## Verbindliche Umsetzungsreihenfolge (2026-12-15)
 
@@ -108,6 +109,85 @@ Die Abhängigkeitsanalyse dient dazu, gemeinsame Datenzugriffe vor einzelnen Pan
 
 - Einzelne Abfragen oder kleine Gruppen mit begrenzter Laufzeit und unabhängig dauerhaft gesicherten Ergebnissen; Abbrüche als solche markieren. Keine unkontrollierten parallelen Vollbenchmarks auf der produktiven Datenbank. Datenaufnahme und Aktualisierungsrückstand parallel beobachten.
 - Pläne zunächst mit EXPLAIN ohne ANALYZE, anschließend kontrolliert ANALYZE/BUFFERS prüfen. Ergebnisgleichheit, Laufzeit, Aktualisierungsaufwand und schnelle Panels als Regressionen prüfen. Keine pauschalen Indexänderungen ohne Planbefund.
-- Es gibt noch keine bestätigten Performance-Verbesserungen oder Laufzeitziele. Die Reihenfolge und der Verzicht auf eine separate Zustandstabelle sind dokumentierte Entwicklungsentscheidungen.
+- Bestätigte Einzelmessungen siehe Fortschrittsprotokoll unten. Ein vollständiger Wiederholungsbenchmark und allgemeine Laufzeitziele stehen noch aus. Die Reihenfolge und der Verzicht auf eine separate Zustandstabelle bleiben gültig.
 
-Keine produktive DDL, keine SQL-Codeänderung und keine Tests im Rahmen dieser Dokumentation.
+
+## Fortschritt der Referenzimplementierung (2026-12-15)
+
+Die nachfolgenden Ergebnisse stammen aus vom Betreiber bestätigten COMMIT-Meldungen und EXPLAIN-Exporten. Sie dokumentieren die lokal getestete Empfänger-Auswertung, nicht die ältere versionierte `server_tools_eval`-Implementierung. Die Originalmesswerte des Ausgangsbenchmarks bleiben unverändert.
+
+### Status in verbindlicher Reihenfolge
+
+| Schritt | Status | Nachweis / Restaufgabe |
+| ---: | --- | --- |
+| 1 | Lokal umgesetzt, gemessen | Gemeinsame Availability-Basis; regulären Delta-Refresh nach sämtlichen Änderungen noch ausdrücklich kontrollieren. |
+| 2 | Lokal umgesetzt, gemessen | Heartbeat-Verlauf, Panel 12; geänderte fachliche Semantik durch Konfigurationskarenz. |
+| 3 | Lokal umgesetzt, gemessen | Git-/Identitätswechsel, Panels 18 und 30; Panel 18 in Grafana bestätigt. |
+| 4 | Lokal umgesetzt, gemessen | PVE-Störungshistorie und Häufigkeit, Panels 47 und 48; vollständiger historischer Alt-/Neu-Vergleich weiterhin offen. |
+| 5 | In Arbeit | PVE-Objektdetails-Patch vorbereitet, Ausführung und Backfill nicht bestätigt. Panels 49 und 50 noch nicht umgestellt. |
+| 6 | Offen | Job-Zustände, Meldefristen und unnötige Periodenaufteilung. |
+| 7 | Offen | Einzelmesswerte, verbleibende Rohdatenabfragen einschließlich PVE-Tasks. |
+| 8 | Offen | Redundante Subviews erst nach erneuter Abhängigkeitsprüfung entfernen. |
+| 9 | Offen | Vollständiger Vergleichsbenchmark aller 65 Abfragen, Regressionen und Refresh-Aufwand. |
+
+### 1. Availability-Basis
+
+- Beide Refresh-Funktionen `f_refresh_state_periods` und `f_refresh_state_periods_delta` um `heartbeat_observation` ergänzt: Service heartbeat, Metrik reported_interval, Target leer. Gemeldetes Intervall in state_value, tatsächlicher letzter gültiger Heartbeat in last_observed_at; unverändertes Intervall verlängert die Beobachtung ohne neue Periode. Errechneter Offline-Zeitpunkt bleibt davon getrennt. Inkrementelle Initialisierung erfolgreich, keine vollständige historische Rekonstruktion des gemeldeten Intervalls bestätigt.
+- `v_device_reachability` verwendet Heartbeat-Evidenz, Identität und Konfigurationssnapshot aus der Zeittabelle plus neue gültige Heartbeat-/Konfigurationsmeldungen seit dem Delta-Cursor. Fristen werden auch bei fehlender neuer Meldung bis jetzt berechnet. Alt-/Neu-Vergleich aller beobachteten Geräte ohne Abweichung, transaktionaler Austausch bestätigt (142 ms Patch-Ausführung, nicht die Abfragelaufzeit).
+- Bei ungültigem Cursor enthält diese View noch einen historischen Rückfallpfad; bei gültigem Cursor zeigen die Pläne dessen Nichtausführung. Diese Ausnahme später auf konsistente Fehler-/Fallback-Politik prüfen. `v_dashboard_devices` profitiert vom zentralen Zugriff.
+- SQL_ASCII: Funktionsprüfsummen serverseitig ermitteln, Ersetzung ASCII-only durchführen; UTF-8-Hash des exportierten Textes kann abweichen. Patch mit Advisory Lock und Transaktion schützen, bei aktivem Refresh nicht erzwingen. TimescaleDB-Fehler XX000 "unsupported subplan type for SkipScan: Result" im ersten View-Patch durch Materialisierung des begrenzten Rohdatenfensters vor DISTINCT ON sowie GROUP BY/MAX in der Legacy-Auswahl umgangen. Keine globale Deaktivierung von SkipScan erforderlich.
+
+### 2. Heartbeat-Verlauf
+
+- `f_dashboard_heartbeat_state(timestamptz,timestamptz,text[])` mit unveränderter Rückgabeschnittstelle time, metric, status auf `availability`-Perioden umgestellt. Vor Cursor gespeicherte Intervalle, ab Cursor begrenzte Heartbeat-/Konfigurationsereignisse plus Anker. Bestehende Gerätefilter und Zeitraster erhalten; fehlende historische Evidenz bleibt unbekannt. Ungültiger Cursor löst einen Fehler aus statt Vollscan.
+- Statuscodes 0 unbekannt, 1 online, 2 verspätet, 3 offline. Neue Logik berücksichtigt konfigurierte Karenzzeiten, anders als die bisherige nur auf gemeldetem Intervall basierende Verlaufsfunktion; deshalb ist vollständige numerische Gleichheit mit der alten Funktion kein Abnahmekriterium. Fachliche Grenzfälle gezielt prüfen.
+- Lokaler Patch erfolgreich, 2410 eindeutige Zustandszeitpunkte im Test. Vergleichsbenchmark für die ursprüngliche Stunde: 27.107 ms Ausführungszeit. SQL-Dateien vollständig ausführen (abgeschnittene Dollar-Quotes verursachen 42601); mehrdeutige PL/pgSQL-Rückgabespalten qualifizieren.
+
+### 3. Git- und Identitätswechsel
+
+- Neue gemeinsame `v_dashboard_identity_transitions` aus identity-Perioden und Heartbeat-Differenz seit Cursor; daraus `v_dashboard_revision_changes` und bestehende `v_dashboard_identity_changes`. Relevante Metriken git_branch, git_commit, hostname, fqdn, ip, mac. Leere Beobachtungen entsprechend der bestehenden Periodenlogik nicht als Wechsel werten.
+- `v_dashboard_heartbeat_changes` bleibt für Heartbeat-Abstände und Uptime unverändert. Panel 30 benötigt keine Grafana-SQL-Änderung. Panel 18 auf v_dashboard_revision_changes umgestellt; Spalten time, fqdn, previous_git_branch, git_branch, previous_git_commit, git_commit; Zeitfilter und Gerätefilter erhalten, Format Table.
+- Grafana-DB-Rolle benötigt SELECT auf neue Views entsprechend Least Privilege. Dashboard-Variable device ist im Dashboard verfügbar, nicht automatisch in Explore oder pgAdmin. Erfolgreicher Test im Dashboard bestätigt. Vergleichsstunde: fünf Git-Wechsel, keine sonstigen Identitätswechsel. Tatsächlicher Wechsel innerhalb des Live-Deltas im Test nicht beobachtet; Grenzfall noch testen.
+- Bei ungültigem Cursor liefern die neuen Views keine Ergebnisse; kein Vollscan. Konsistente Kennzeichnung fehlender Daten später prüfen.
+
+### 4. PVE-Störungen
+
+- Ausschließlich zentrale `v_pve_fault_history` ersetzt: gespeicherte pve_fault-Zeiträume und begrenzte neue Rohdatenpunkte werden zusammengeführt. Zusammenhängende Störung bis zur ersten gültigen Normalmeldung als eine Episode, Severity-Eskalation nicht als neue Episode. Zielidentität, Peak-Severity und Fehlerhäufigkeit erhalten.
+- `v_pve_fault_frequency` und Dashboard-Views profitieren indirekt. Panel 40 (bereits schnelle aktuelle Störungen) unverändert; Panels 47 und 48 ohne Grafana-Änderungen. Lokaler transaktionaler Patch erfolgreich, aktueller Störungsvergleich ohne Abweichung; historische Ergebnisgleichheit mit vollständiger Legacy-Rohdatenrekonstruktion nicht nachgewiesen.
+- Bei ungültigem Cursor keine Ergebnisse statt Vollscan. Sequenzieller Scan der Zeittabelle derzeit akzeptabel; zusätzlichen Index mit führendem state_type erst bei nachgewiesenem Bedarf prüfen.
+
+### 5. PVE-Inventar und Platzierung: nächster Arbeitspunkt
+
+- Bestehende pve_object-Zeiträume decken Name, Node/Platzierung, Status und weitere vorhandene Zustände ab, nicht jedoch alle für vollständige Objektübersicht und Gastidentität benötigten Informationen. Gasttyp und UID aus Rohdaten vorhanden. Platzierungswechsel müssen zwischen tatsächlicher Migration und Wiederverwendung einer VMID unterscheiden. Beobachter-/Zielidentität, widersprüchliche gleichzeitige Meldungen und Teilberichte berücksichtigen.
+- Vorbereiteter Patch `pve-05a-objektdetails-refresh.sql` (lokaler Entwurf, noch nicht ausgeführt): innerhalb der Zeittabelle guest.placement als stabiler Von/Bis-Zustand mit Node, Typ und UID; guest.snapshot, node.snapshot, storage.snapshot, ha-service.snapshot, osd.snapshot für die letzte vollständige Objektbeobachtung einschließlich Beobachter, Ereignis-ID und JSON. Fortlaufende Messwertänderungen in Snapshots nicht als neue historische Zustandsperiode interpretieren. Die eigentliche Messwerthistorie bleibt in Rohdaten. Historische stabile Zusatzattribute bei Bedarf separat innerhalb derselben Tabelle abbilden.
+- Entwurf installiert `f_refresh_pve_object_details(p_minutes integer DEFAULT 30, p_automatic boolean DEFAULT false)`, nutzt eigenen refresh_cursor (internal / pve_object_detail) innerhalb der Zeittabelle, ergänzt beide regulären Refresh-Funktionen und schützt neue Detailzeilen vor generischem Neuaufbau. Kein Backfill und keine Dashboard-View-Änderung in der Installationstransaktion. Die Definitionen sind an den aktuellen lokalen Funktionsstand und SQL_ASCII-Prüfsummen gebunden; nicht ungeprüft als allgemeine Migration ausführen.
+- **Fortsetzung:** Zuerst bestätigen, ob der Patch erfolgreich installiert wurde. Falls noch nicht, vor Ausführung aktuellen Funktionsstand, Sperren und Prüfsummen kontrollieren. Danach kontrollierte historische Erstbefüllung (30-Minuten-Abschnitte, initial 30 s statement_timeout):
+  ```sql
+  BEGIN ISOLATION LEVEL REPEATABLE READ;
+  SET LOCAL statement_timeout = '30s';
+  SELECT servertoolsdb.f_refresh_pve_object_details(30);
+  COMMIT;
+  ```
+  Laufzeit und Fortschritt prüfen, Abschnittsgröße erst anhand der Ergebnisse erhöhen. Bei Fehler ROLLBACK; keinen Cursor manuell vorsetzen. Nach vollständiger Aufholung Detail-Cursor, reguläre Weiterführung, Wiederanlauf/Überlappung und aktuelle/ historische Ergebnisqualität prüfen. Anschließend erst v_pve_latest_objects / v_pve_guest_placement_changes bzw. ihre Dashboard-Verbraucher auf Zeittabelle plus Rohdatendifferenz umstellen und Panels 49/50 messen. Keine separate persistente Tabelle.
+- Baseline 49: 431801.571 ms; 50: 250134.370 ms. Nachher-Werte fehlen.
+
+### Bestätigte Nachmessungen
+
+Ausführungs- und Planungszeiten aus EXPLAIN (ANALYZE, BUFFERS), ms. Die historischen Nachmessungen verwenden dieselbe ursprüngliche Stunde (18:30:13.654328 bis 19:30:13.654328 UTC am 2026-12-15), die Fehlerhäufigkeit ihr rollierendes Fenster. Einige Nachmessungen sind View-Tests mit SELECT *, nicht exakt dieselbe Spaltenprojektion/Sortierung des ursprünglichen Panels; daher indikative Einzelvergleiche und kein Ersatz für vollständigen identischen Dashboard-Benchmark.
+
+| Panel / View | Ausgangswert ms | Ausführung neu ms | Planung neu ms |
+| --- | ---: | ---: | ---: |
+| v_device_reachability | nicht separat gemessen | 1.938 | 5.372 |
+| v_dashboard_devices | nicht separat gemessen | 3.231 | 18.964 |
+| 12 Heartbeat-Verlauf | 1247953.420 | 27.107 | 0.105 |
+| 18 Git-Wechsel | 19998.505 | 47.468 | 12.335 |
+| 30 Identitätswechsel | 19847.769 | 221.750 | 1.704 |
+| 47 PVE-Zielstörungshistorie | 125260.776 | 32.093 | 5.534 |
+| 48 PVE-Fehlerhäufigkeit | 146137.488 | 34.684 | 5.719 |
+| Summe der fünf Panel-Nachmessungen | 1559197.958 | 363.102 | 25.397 |
+
+Summe der gemessenen Ausführungszeiten dieser fünf Panel-Vergleiche: rund 25 min 59 s auf 0.363 s. Kein allgemeines SLA; gesamte Dashboard-Performance, weitere Zeitfenster, Last bei Rückstand, verspätete Meldungen, Cursor-Ausfälle und regulärer Refresh müssen weiter geprüft werden.
+
+### Übernahme in die versionierte Software
+
+Die lokale SQL-Auswertung und die ursprünglichen Operator-Patches sind nicht in den generischen Installer integriert. Vor der späteren Übernahme müssen die aktuelle vollständige Empfänger-DDL, SQL-Funktionen, Views, Tests, Rechte und Migrationspfade mit dem Repository-Stand abgeglichen und bereinigt werden. Lokale Prüfsummen-Patches sind kein portables Installationsskript. Keine privaten Gerätedaten, Rohdatenexporte oder lokalen Infrastrukturdetails in das öffentliche Repository aufnehmen. Diese Fortschrittsaktualisierung ist ausschließlich Dokumentation; keine neuen SQL-Änderungen oder DB-Tests durch den Repository-Commit.
