@@ -1,6 +1,6 @@
 # Dashboard-Performance: abgebrochener Ausgangsbenchmark 2026-12-15
 
-Status: Ausgangsbenchmark, bestätigte Soll-Architektur und Fortschrittsprotokoll der Betreiber-Referenzimplementierung. Schritte 1–4 lokal umgesetzt und gemessen; Schritt 5 vorbereitet. Keine Übernahme der lokalen SQL-Implementierung in den versionierten Installer und keine Release-Freigabe. Quelle: vom Betreiber bereitgestelltes PostgreSQL-NOTICE-Protokoll eines realen Dashboard-Benchmarks; anonymisierte Software-Messwerte ohne Geräte-, Netzwerk- oder Zugangsdaten. Entscheidungsdatum: 2026-12-15 (genaue Uhrzeit unbekannt).
+Status: Ausgangsbenchmark, bestätigte Soll-Architektur und Fortschrittsprotokoll der Betreiber-Referenzimplementierung. Schritte 1–4 lokal umgesetzt und gemessen; erneuter Gesamtbenchmark am 2026-12-16 mit zwei Fehlern und zwölf langsamen Abfragen. Gemeinsames Erweiterungspaket in Planung. Keine Übernahme der lokalen SQL-Implementierung in den versionierten Installer und keine Release-Freigabe. Quelle: vom Betreiber bereitgestelltes PostgreSQL-NOTICE-Protokoll eines realen Dashboard-Benchmarks; anonymisierte Software-Messwerte ohne Geräte-, Netzwerk- oder Zugangsdaten. Entscheidungsdatum: 2026-12-15 (genaue Uhrzeit unbekannt).
 
 ## Kontext und Abgrenzung
 
@@ -89,7 +89,7 @@ Die Zeitraumtabelle `calc_state_periods` ist zunächst die einzige persistente b
 
 Diese Entscheidung ist ein bestätigter Soll-Stand. Der nachstehende Fortschritt dokumentiert die lokal bestätigte Teilumsetzung, nicht die Freigabe. Die ältere versionierte SQL-Vorschau unter database/ bleibt bis zur gezielten Migration unverändert.
 
-## Verbindliche Umsetzungsreihenfolge (2026-12-15)
+## Historische Umsetzungsreihenfolge (2026-12-15; abgelöst für offene Arbeiten am 2026-12-16)
 
 Die Abhängigkeitsanalyse dient dazu, gemeinsame Datenzugriffe vor einzelnen Panels zu optimieren. Vor dem Umbau je Bereich tatsächliche Definitionen, Zustandstypen, Schlüssel, Zeitspalten, Indizes, Vollständigkeit und Aktualität der Zeittabelle mit dem versionierten Stand abgleichen. Je Schritt fachliche Ergebnisgleichheit und Laufzeit kontrollieren.
 
@@ -109,14 +109,14 @@ Die Abhängigkeitsanalyse dient dazu, gemeinsame Datenzugriffe vor einzelnen Pan
 
 - Einzelne Abfragen oder kleine Gruppen mit begrenzter Laufzeit und unabhängig dauerhaft gesicherten Ergebnissen; Abbrüche als solche markieren. Keine unkontrollierten parallelen Vollbenchmarks auf der produktiven Datenbank. Datenaufnahme und Aktualisierungsrückstand parallel beobachten.
 - Pläne zunächst mit EXPLAIN ohne ANALYZE, anschließend kontrolliert ANALYZE/BUFFERS prüfen. Ergebnisgleichheit, Laufzeit, Aktualisierungsaufwand und schnelle Panels als Regressionen prüfen. Keine pauschalen Indexänderungen ohne Planbefund.
-- Bestätigte Einzelmessungen siehe Fortschrittsprotokoll unten. Ein vollständiger Wiederholungsbenchmark und allgemeine Laufzeitziele stehen noch aus. Die Reihenfolge und der Verzicht auf eine separate Zustandstabelle bleiben gültig.
+- Bestätigte Einzelmessungen siehe Fortschrittsprotokoll unten. Der vollständige Wiederholungsbenchmark vom 2026-12-16 steht unten. Die neue Reihenfolge ersetzt die bisherige für offene Arbeiten; der Verzicht auf eine separate Zustandstabelle bleibt gültig.
 
 
 ## Fortschritt der Referenzimplementierung (2026-12-15)
 
 Die nachfolgenden Ergebnisse stammen aus vom Betreiber bestätigten COMMIT-Meldungen und EXPLAIN-Exporten. Sie dokumentieren die lokal getestete Empfänger-Auswertung, nicht die ältere versionierte `server_tools_eval`-Implementierung. Die Originalmesswerte des Ausgangsbenchmarks bleiben unverändert.
 
-### Status in verbindlicher Reihenfolge
+### Status in ursprünglicher Reihenfolge (Stand 2026-12-15)
 
 | Schritt | Status | Nachweis / Restaufgabe |
 | ---: | --- | --- |
@@ -156,19 +156,12 @@ Die nachfolgenden Ergebnisse stammen aus vom Betreiber bestätigten COMMIT-Meldu
 - `v_pve_fault_frequency` und Dashboard-Views profitieren indirekt. Panel 40 (bereits schnelle aktuelle Störungen) unverändert; Panels 47 und 48 ohne Grafana-Änderungen. Lokaler transaktionaler Patch erfolgreich, aktueller Störungsvergleich ohne Abweichung; historische Ergebnisgleichheit mit vollständiger Legacy-Rohdatenrekonstruktion nicht nachgewiesen.
 - Bei ungültigem Cursor keine Ergebnisse statt Vollscan. Sequenzieller Scan der Zeittabelle derzeit akzeptabel; zusätzlichen Index mit führendem state_type erst bei nachgewiesenem Bedarf prüfen.
 
-### 5. PVE-Inventar und Platzierung: nächster Arbeitspunkt
+### 5. PVE-Inventar und Platzierung: zurückgestellter Einzelentwurf
 
 - Bestehende pve_object-Zeiträume decken Name, Node/Platzierung, Status und weitere vorhandene Zustände ab, nicht jedoch alle für vollständige Objektübersicht und Gastidentität benötigten Informationen. Gasttyp und UID aus Rohdaten vorhanden. Platzierungswechsel müssen zwischen tatsächlicher Migration und Wiederverwendung einer VMID unterscheiden. Beobachter-/Zielidentität, widersprüchliche gleichzeitige Meldungen und Teilberichte berücksichtigen.
 - Vorbereiteter Patch `pve-05a-objektdetails-refresh.sql` (lokaler Entwurf, noch nicht ausgeführt): innerhalb der Zeittabelle guest.placement als stabiler Von/Bis-Zustand mit Node, Typ und UID; guest.snapshot, node.snapshot, storage.snapshot, ha-service.snapshot, osd.snapshot für die letzte vollständige Objektbeobachtung einschließlich Beobachter, Ereignis-ID und JSON. Fortlaufende Messwertänderungen in Snapshots nicht als neue historische Zustandsperiode interpretieren. Die eigentliche Messwerthistorie bleibt in Rohdaten. Historische stabile Zusatzattribute bei Bedarf separat innerhalb derselben Tabelle abbilden.
 - Entwurf installiert `f_refresh_pve_object_details(p_minutes integer DEFAULT 30, p_automatic boolean DEFAULT false)`, nutzt eigenen refresh_cursor (internal / pve_object_detail) innerhalb der Zeittabelle, ergänzt beide regulären Refresh-Funktionen und schützt neue Detailzeilen vor generischem Neuaufbau. Kein Backfill und keine Dashboard-View-Änderung in der Installationstransaktion. Die Definitionen sind an den aktuellen lokalen Funktionsstand und SQL_ASCII-Prüfsummen gebunden; nicht ungeprüft als allgemeine Migration ausführen.
-- **Fortsetzung:** Zuerst bestätigen, ob der Patch erfolgreich installiert wurde. Falls noch nicht, vor Ausführung aktuellen Funktionsstand, Sperren und Prüfsummen kontrollieren. Danach kontrollierte historische Erstbefüllung (30-Minuten-Abschnitte, initial 30 s statement_timeout):
-  ```sql
-  BEGIN ISOLATION LEVEL REPEATABLE READ;
-  SET LOCAL statement_timeout = '30s';
-  SELECT servertoolsdb.f_refresh_pve_object_details(30);
-  COMMIT;
-  ```
-  Laufzeit und Fortschritt prüfen, Abschnittsgröße erst anhand der Ergebnisse erhöhen. Bei Fehler ROLLBACK; keinen Cursor manuell vorsetzen. Nach vollständiger Aufholung Detail-Cursor, reguläre Weiterführung, Wiederanlauf/Überlappung und aktuelle/ historische Ergebnisqualität prüfen. Anschließend erst v_pve_latest_objects / v_pve_guest_placement_changes bzw. ihre Dashboard-Verbraucher auf Zeittabelle plus Rohdatendifferenz umstellen und Panels 49/50 messen. Keine separate persistente Tabelle.
+- **Aktueller Stand (2026-12-16):** Einzelpatch zurückgestellt. In das gemeinsame Erweiterungspaket integrieren, erst fortlaufende Erfassung ab definiertem Stichtag, historische Befüllung erst nach Abschluss sämtlicher Umbauten. Keine isolierte historische Erstbefüllung starten.
 - Baseline 49: 431801.571 ms; 50: 250134.370 ms. Nachher-Werte fehlen.
 
 ### Bestätigte Nachmessungen
@@ -191,3 +184,86 @@ Summe der gemessenen Ausführungszeiten dieser fünf Panel-Vergleiche: rund 25 m
 ### Übernahme in die versionierte Software
 
 Die lokale SQL-Auswertung und die ursprünglichen Operator-Patches sind nicht in den generischen Installer integriert. Vor der späteren Übernahme müssen die aktuelle vollständige Empfänger-DDL, SQL-Funktionen, Views, Tests, Rechte und Migrationspfade mit dem Repository-Stand abgeglichen und bereinigt werden. Lokale Prüfsummen-Patches sind kein portables Installationsskript. Keine privaten Gerätedaten, Rohdatenexporte oder lokalen Infrastrukturdetails in das öffentliche Repository aufnehmen. Diese Fortschrittsaktualisierung ist ausschließlich Dokumentation; keine neuen SQL-Änderungen oder DB-Tests durch den Repository-Commit.
+
+## Gesamtbenchmark und neuer Umbauplan (2026-12-16; genaue Entscheidungsuhrzeit unbekannt)
+
+63 erfolgreiche Messungen, zwei Fehler, 65 bearbeitete Abfragen; gemeldete Gesamtlaufzeit 1 h 37 min. Test unter einem operatorseitigen Leselimit von 2 MiB/s und 25 Lese-IOPS (Testbedingung, kein Produktdefault). Vergleich mit früheren Messungen nur eingeschränkt möglich. Exakte aktuelle Zeitgrenzen, Cachezustand und Aufrufhäufigkeiten nicht aus dem NOTICE-Protokoll ableitbar. Summe erfolgreicher gemeldeter Abfragen: 5485302.636 ms. Temporäre Eingriffsgrenze: strikt > 15000 ms, 12 Abfragen, Summe 5366526.421 ms. Fünf langsame PVE-Panels zusammen 4273987.092 ms.
+
+| Lauf | Panel | Abfrage | Laufzeit ms / Fehler |
+| ---: | ---: | --- | ---: |
+| 1 | – | device | 5.293 |
+| 2 | – | sektor1_modus | 139.163 |
+| 3 | 2 | Geräte gesamt | 3.644 |
+| 4 | 3 | Online | 6.648 |
+| 5 | 4 | Verspätet | 2.096 |
+| 6 | 5 | Offline | 2.776 |
+| 7 | 6 | Zeitfehler | 1.925 |
+| 8 | 7 | Geräteinventar | 3.456 |
+| 9 | 8 | Branch-Verteilung | 9.178 |
+| 10 | 9 | Betriebssysteme | 3.936 |
+| 11 | 10 | Git-Revisionen | 909.447 |
+| 12 | 12 | Heartbeat-Zustandsverlauf | Invalid state-period refresh cursor; heartbeat history unavailable. |
+| 13 | 13 | Heartbeat-Abstand Ist | 24616.686 |
+| 14 | 14 | Heartbeat-Abstand Soll | 24536.217 |
+| 15 | 15 | Uptime | 11860.933 |
+| 16 | 16 | Heartbeat-Buckets | 13244.278 |
+| 17 | 17 | Neustarts | 27702.528 |
+| 18 | 18 | Git-Wechsel | 16802.922 |
+| 19 | 20 | Job-Status | 377.770 |
+| 20 | 21 | Kritische Ereignisse | 1.054 |
+| 21 | 22 | Fehler | 4.270 |
+| 22 | 23 | Warnungen | 1.118 |
+| 23 | 24 | Wartungsereignisse | 2.194 |
+| 24 | 25 | Ereignisdetails | 1.046 |
+| 25 | 27 | Datenqualität | 827674.656 |
+| 26 | 29 | Unbekannt | 1144.103 |
+| 27 | 30 | Identitätswechsel | 34.032 |
+| 28 | 31 | UUID/FQDN-Konflikte | 881.178 |
+| 29 | 33 | Zomboid-Restarts | 1.685 |
+| 30 | 34 | Mount-Reparaturen | 1.959 |
+| 31 | 35 | Wartung fehlgeschlagen | 1.731 |
+| 32 | 36 | Framework-Wiederherstellungen | 1.499 |
+| 33 | 37 | Aktionshistorie | 1.201 |
+| 34 | 38 | Geräte mit Störungen | 13260.993 |
+| 35 | 39 | Aktuelle eigene Störungen | 8566.675 |
+| 36 | 40 | PVE aktuelle Störungen | 1.453 |
+| 37 | 41 | Dienste Soll/Ist | 814.493 |
+| 38 | 42 | Job-Konfiguration | 4800.705 |
+| 39 | 43 | Job-Erwartung | 6782.951 |
+| 40 | 44 | Job-Lifecycle | 1012.282 |
+| 41 | 45 | Eigene Störungshistorie | 989.831 |
+| 42 | 46 | Fehlerhäufigkeit | 1087.490 |
+| 43 | 47 | PVE Störungshistorie | 42.381 |
+| 44 | 48 | PVE Fehlerhäufigkeit | 34.972 |
+| 45 | 49 | PVE Objektübersicht | 1725429.782 |
+| 46 | 50 | PVE Platzierung | 971586.966 |
+| 47 | 51 | PVE Tasks | 372351.206 |
+| 48 | 52 | CPU rollierend | 11868.608 |
+| 49 | 53 | RAM | 4717.011 |
+| 50 | 54 | Swap | 4154.995 |
+| 51 | 55 | Dateisystem | 565.688 |
+| 52 | 56 | Netzwerk | 153148.514 |
+| 53 | 57 | Block-I/O | 18057.806 |
+| 54 | 58 | OOM | 2065.763 |
+| 55 | 59 | Langzeit-Offline | 823.756 |
+| 56 | 60 | Häufigkeitsalarme | 1057.566 |
+| 57 | 61 | Host-/Gast-Kontext | 12672.911 |
+| 58 | 62 | PVE Backup/Replikation | 860402.321 |
+| 59 | 63 | Komponenten-Updates | 941.451 |
+| 60 | 64 | Hardwareinventar | 1.916 |
+| 61 | 65 | PVE Migrationen | 344216.817 |
+| 62 | 66 | Strukturierte Eingriffe | 0.082 |
+| 63 | 67 | Panel 67 (Titel unbekannt) | conversion between UTF8 and SQL_ASCII is not supported |
+| 64 | 68 | Geräte mit Störungen | 13859.672 |
+| 65 | 69 | Refresh-Rückstand | 4.957 |
+
+### Verbindlicher aktueller Ablauf
+
+1. Vollständige Inventur der tatsächlichen Views, Funktionen, Grafana-SQL und Abhängigkeiten bis zu Rohdaten; Katalogabfragen statt isolierter Vollscans aller Subviews. Cursor-Fehler P12 und SQL_ASCII-Fehler P67 untersuchen; P18 prüfen, ob der Benchmark noch die alte SQL-Abfrage verwendet. Schnelle Resultate alleine beweisen bei fehlendem Cursor keine Vollständigkeit.
+2. Alle zwölf Abfragen über 15 s bearbeiten: P13,14,17,18,27,49,50,51,56,57,62,65. Gemeinsame Anforderungen sammeln, vorhandene Zustände nutzen und fehlende Evidenz präzise identifizieren. PVE-Objekte, Platzierung, Tasks, Backup/Replikation und Migrationen gemeinsam betrachten; Datenqualität, Heartbeat, Netzwerk und Block-I/O einbeziehen. Echte Messwerte/Einzelereignisse nicht künstlich als Zustände speichern.
+3. Ein gemeinsames Erweiterungspaket für calc_state_periods und beide Refresh-Funktionen; bestehende PVE-Entwürfe integrieren statt separat ausführen. Ab einem eindeutig definierten Stichtag neue Informationen fortlaufend erfassen, einschließlich notwendiger Anfangszustände/Anker; noch kein historischer Backfill. Stichtag und tatsächliche Abdeckung je Typ dokumentieren.
+4. Alle fachlich geeigneten Views auf Zeittabelle plus Live-Rohdatendifferenz umstellen, auch unterhalb der 15-s-Schwelle. Historische Rückfallpfade für nicht abgedeckte Zeiträume bis zur erfolgreichen Nachbefüllung erhalten oder betroffene Views unverändert lassen. Keine Informationsverluste, keine fehlende Aktualität, keine doppelte Zählung. Bestehende Schnittstellen und Normalmeldungen erhalten.
+5. Erst nach Abschluss und fachlicher Prüfung sämtlicher Erweiterungen und View-Umbauten genau eine gemeinsame historische Nachbefüllung, technisch in kontrollierten, wiederaufnehmbaren Abschnitten bei laufender Aktualisierung. Rohdaten möglichst gemeinsam lesen; Abdeckung, Überlappungen, verspätete Meldungen und Übergang zum Stichtag prüfen. Historische Rückfallpfade erst nach Vollständigkeitsnachweis entfernen. Kein vorsorglicher zweiter persistenter Zustandsspeicher.
+6. Erneut alle Dashboard-Abfragen und Refresh-Aufwand unter vergleichbaren Bedingungen messen. Später Komprimierung (PostgreSQL TOAST PGLZ/LZ4 soweit verfügbar, Timescale-Segmentierung/Sortierung), Cache und Indizes anhand physischer Reads, CPU, IOPS, Schreib- und Leselaufzeiten prüfen. Ziel: maximaler logischer Durchsatz bei minimaler Ceph-Last; keine erzwungenen Produktdefaults.
+
+Nächster Schritt: aktueller Metadatenexport und Grafana-SQL, Cursor-Diagnose. Keine neue DDL oder historische Befüllung bestätigt. Die frühere sektorweise Reihenfolge und der isolierte PVE-Backfill sind für die offenen Arbeiten abgelöst.
