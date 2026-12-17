@@ -7,19 +7,28 @@
 - testing und main sind strikt read-only für KI-Assistenten. Ausschließlich der Eigentümer übernimmt Änderungen von development nach testing und anschließend nach main.
 - Keine Branch-Löschungen, Force-Pushes, Änderungen an Schutzregeln oder Merges in testing/main. Pull Requests zur Nutzerfreigabe nur nach ausdrücklicher Zustimmung.
 - Nach Änderungen Commit und Zielbranch verifizieren. Änderungen gezielt halten und relevante Tests durchführen; Testergebnisse und Einschränkungen transparent dokumentieren.
-- Keine Zugangsdaten, privaten Schlüssel, privaten Infrastrukturinformationen oder Inhalte aus privaten Repositories veröffentlichen. Sicherheits- und Berechtigungsmodell sowie bestehende Konfigurationsstandards beachten.
+- Nur zur öffentlichen Verbreitung freigegebene, generische Inhalte ohne Zugangsdaten oder private Schlüssel veröffentlichen. Sicherheits- und Berechtigungsmodell sowie bestehende Konfigurationsstandards beachten.
 - Diese Regeln vor dem ersten Schreibzugriff in jedem Chat erneut lesen. Die freigegebene Fassung in main ist verbindlich; strengere Regeln aus development gelten bereits vor Freigabe.
 
-## Produktgrundsätze und Abgrenzung
+## Produktgrundsätze und Abgrenzung (2026-12-17)
 
-- server-tools ist öffentliche, generische Software für unabhängige Betreiber. Ein fremder Betreiber muss die Software anhand der Dokumentation verstehen, installieren und in seiner eigenen Umgebung einsetzen können.
+Server-Tools enthält ausschließlich Informationen über die eigene Software, deren Installation, Konfiguration, Betrieb, Qualitätssicherung und Repository-Verwaltung sowie die dafür erforderlichen generischen technischen Abhängigkeiten und Schnittstellen. Alle Inhalte sind eigenständig, allgemein verständlich und unabhängig von einer konkreten Einsatzumgebung zu formulieren. Dieser Grundsatz gilt für sämtliche Dateien, einschließlich AGENTS.md, Dokumentationen, Quellcode und Kommentaren.
+
+Zulässige Inhalte:
+
+1. Generische ausführbare Software und Bibliotheken für Zielgeräte, einschließlich optionaler lokaler Diagnose-, Wartungs- und Reparaturwerkzeuge.
+2. Generische Konfigurationen, Vorlagen, Defaults, Parameterdefinitionen und lokale Overrides.
+3. Installation, Einrichtung, Aktualisierung und Deinstallation, einschließlich Bootstrap, Launcher, Dispatcher, Synchronisation, Abhängigkeiten, Berechtigungen, Cron, systemd und technischen Migrationsanleitungen.
+4. Technische Dokumentation der bestehenden Software, ihrer Architektur, Abläufe, Voraussetzungen, Konfiguration, Einschränkungen und allgemeinen Fehlerbehebung.
+5. Eigene Schnittstellen, Nachrichtenformate, Felddefinitionen, Datentypen, Versionen, Kompatibilitätsregeln und generische API-Anforderungen. Die Beschreibung endet an der jeweiligen Schnittstelle.
+6. Generische automatisierte Softwaretests, synthetische Testdaten und CI-Workflows zur Qualitätssicherung.
+7. Repository-Verwaltungsdateien, insbesondere AGENTS.md, .gitignore, .gitattributes, .editorconfig und Lizenzinformationen.
+
+Die Punkte 8 und 9 der Abgrenzung ergeben sich aus dieser abschließenden Positivliste: Dokumentation beschreibt die bestehende Software und ihre eigenen Schnittstellen, nicht zukünftige Entwicklungen, konkrete Einsatzumgebungen oder die Verwendung ausgegebener Daten jenseits der Schnittstelle.
+
 - Betreiberautonomie ist ein eigenständiges Entwicklungsziel: zentrale betriebliche Vorgaben sind grundsätzlich sinnvolle Defaults, keine erzwungenen Betriebsentscheidungen. Betreiber müssen ausreichend dokumentierte lokale Konfigurationsmöglichkeiten erhalten, um zentrale Vorgaben bewusst zu überschreiben, Funktionen abzuwählen oder an eigene Anforderungen anzupassen, ohne den versionierten Checkout zu bearbeiten. Gültige lokale Overrides haben Vorrang und bleiben bei Updates erhalten. Fehlende Override-Möglichkeiten sind bei Entwicklung und Review zu berücksichtigen; notwendige Grenzen (Sicherheit, Berechtigungen, stabile Schnittstellenverträge) sind zu begründen und zu dokumentieren.
-- Verbindliche Repository-Abgrenzung (Entscheidung des Eigentümers vom 2026-12-16): server-tools ist ausschließlich ein Software- und Deployment-Repository für die Zielgeräte. Versioniert werden nur Inhalte, die bestimmungsgemäß auf Zielgeräte heruntergeladen und dort ausgeführt oder unmittelbar für Installation, Konfiguration, Ausführung und Aktualisierung der lokalen Software benötigt werden. Repository-Regeln, technische Dokumentation zur lokalen Nutzung sowie generische Softwaretests und zugehörige CI sind ausdrücklich zulässig (Präzisierung vom 2026-12-17).
-- Ausgeschlossen sind sämtliche SQL-Skripte, SQL-Abfragen, Datenbankschemas, Tabellen- und Spaltendefinitionen, Views, Datenbankfunktionen, Datenbankdokumentation und zentrale Berechnungslogik sowie alle nachgelagerten Systeme und deren Dokumentation (insbesondere zentrale MQTT-Empfänger, Node-RED-Verarbeitung, Grafana-Dashboards und Auswertungen). Das gilt auch dann, wenn diese ausschließlich server-tools-Daten verarbeiten. Lokal benötigte Senderimplementierungen und deren tatsächliches Nachrichtenformat bleiben zulässig; daraus folgt keine Berechtigung zur Dokumentation der empfangsseitigen Datenbank.
-- Allgemeines Projektwissen, Entwicklungsnotizen, zentrale Architektur- und Betriebsinformationen, Software-TODOs sowie nicht für die lokale Nutzung erforderliche Entwicklungsartefakte gehören nicht in dieses Repository. Fachlich zugehöriges internes Wissen ist getrennt in einer geeigneten privaten Wissensablage zu pflegen; diese ist das Standardziel für zulässige Inhalte ohne eindeutige andere Zuordnung. Berufsspezifische Inhalte und temporäre Aufgabenübergaben bleiben getrennt. Bestehende Ablagesperren, Datenschutz- und Freigaberegeln gelten unverändert (Entscheidung vom 2026-12-17).
-- Vor jeder Aufnahme oder Änderung von Inhalten deren unmittelbaren lokalen Verwendungszweck prüfen. Bei fehlendem lokalem Verwendungszweck nicht aufnehmen, außer bei ausdrücklich zulässigen Repository-Regeln, generischen Softwaretests und CI. Diese Abgrenzung ersetzt die frühere weiter gefasste Zuordnung von Architektur, Tests, Entwicklungsentscheidungen und Software-TODOs. Bestehende widersprechende Inhalte sind bei ausdrücklich autorisierter Bereinigung zu entfernen bzw. getrennt abzulegen; diese Regel allein autorisiert keine Löschung oder Übertragung.
-- Keine privaten oder beruflichen Infrastrukturinformationen, Geheimnisse oder nicht zur Veröffentlichung freigegebenen Inhalte übernehmen. Generische Verbesserungen aus anderen Einsatzumgebungen sind nur bei zulässiger Veröffentlichung aufzunehmen.
-- Der Projektkontext allein autorisiert keine Veröffentlichung oder Schreiboperation. Eine ausdrückliche Ablagesperre (Projektpräfix N) ist ausnahmslos zu beachten; Projektpräfix S kennzeichnet Softwareentwicklung, ohne die inhaltliche Zuordnung oder Zustimmungspflicht aufzuheben.
+- Vor jeder Aufnahme oder Änderung die Zugehörigkeit zur Positivliste prüfen. Bestehende abweichende Inhalte nur im Rahmen ausdrücklich autorisierter Bereinigungen ändern.
+- Veröffentlichung und Schreiboperationen erfordern die jeweils geltende Autorisierung; Datenschutz und Vertraulichkeit bleiben verbindlich.
 
 ## Aktualität, Entscheidungszeitpunkte und Konfliktschutz (2026-12-10)
 
