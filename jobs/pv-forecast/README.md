@@ -113,4 +113,4 @@ Manual real publish:
 sudo -u server-tools /opt/server-tools/jobs/pv-forecast/run.sh
 
 Offline tests: python3 -B tests/pv-forecast.py; bash tests/mqtt-contract.sh.
-Node-RED/TimescaleDB rollout and live provider validation are separate steps.
+The offline tests do not validate live provider availability.

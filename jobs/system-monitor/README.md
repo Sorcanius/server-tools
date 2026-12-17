@@ -13,7 +13,7 @@ Shared threshold configuration for the independent monitoring jobs. The first co
   not increasing by severity are rejected when reading effective settings.
 - Root owns the local directory (0750) and file (0640), group server-tools.
 - Collectors call the helper each run and include effective thresholds
-  in MQTT details, never in the database allowlist.
+  in MQTT `details`, not in the `db` field.
 
 Inspect effective configuration:
 

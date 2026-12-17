@@ -168,7 +168,7 @@ _mqtt_db_filter='
         | ($mapping | to_entries | map(.value)) as $columns
         | if (($columns | unique | length) != ($columns | length)
               or any($columns[]; . as $key | $common | has($key)))
-          then error("database column mapping collision")
+          then error("MQTT field mapping collision")
           else
             ($event.details | with_entries(select(.key as $key | $mapping | has($key)) | .key = $mapping[.key])) as $specific
             | $event + {db:($common + $specific)}
@@ -182,7 +182,7 @@ _mqtt_db_filter='
           end;
 '
 
-# Adding a field to details alone does not add a database column.
+# Adding a field to details alone does not add a field to db.
 mqtt_build_event() {
     local category=$1 service=$2 message=$3 exit_code=$4
     local details_json=$5 system_json ts_utc ts_local event_id hostname_short git_branch device_id

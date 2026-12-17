@@ -162,7 +162,7 @@ Topic-Beispiele (jeweils relativ zu `home/device/server-tools/`):
 | `+/error/#` | Alle Fehler |
 | `+/critical/#` | Alle kritischen Meldungen |
 | `heartbeat/heartbeat/+` | Heartbeats aller Geräte |
-| `+/+/201-DevContainer` | Alle Meldungen des angegebenen FQDN |
+| `+/+/example-host.example.org` | Alle Meldungen des angegebenen FQDN |
 
 Jedes Ereignis wird nur auf seinem neuen Topic veröffentlicht. Kein paralleles Publishing auf der vorherigen Topic-Struktur. Das äußere `schema_version: 2` bleibt unverändert. Neu erzeugte Ereignisse verwenden `db_version: 3`.
 

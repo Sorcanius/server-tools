@@ -103,7 +103,7 @@ Expected: numeric value between 0 and 100
 Action: Job aborted
 ```
 
-MQTT-Topic: `home/device/server-tools/system-monitor/error/201-DevContainer`.
+MQTT-Topic: `home/device/server-tools/system-monitor/error/example-host.example.org`.
 
 Gekürzter Beispielpayload (der vollständige Event-Envelope wird weiterhin durch die gemeinsame MQTT-Bibliothek erzeugt):
 
