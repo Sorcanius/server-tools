@@ -20,7 +20,7 @@ Der Gameserver läuft weiterhin als steam. systemd betreibt Start/Stop/Restart u
 
 Jeder normale Serverstart führt zuerst SteamCMD app_update 380870 validate aus. Danach wird die installierte GID aus dem SteamCMD-Appmanifest (InstalledDepots, konfiguriertes Depot) gelesen und mit der Online-GID verglichen. Nur bei Übereinstimmung wird unter /var/lib/server-tools/projects/project-zomboid/server-manifest ein JSON-Objekt mit gid und download als Strings atomar gespeichert (0600, steam). Die Downloadgröße ist der Onlinewert für die verifizierte installierte GID, kein lokal gemessener Download. Bei fehlender Übereinstimmung wird kein neuer Stand gespeichert und eine Warnung geloggt.
 
-Nach jedem SteamCMD-Update setzt der Starter mit jq den Java-Heap auf -Xms1g und -Xmx6g; alle übrigen JVM-Optionen bleiben erhalten. Die Werte stehen vorläufig im Starter. JSON-Fehler brechen den Start ab. jq gehört bereits zu den Framework-Grundpaketen. Der Starter bleibt root:steam 750 (bootstrap/apply-permissions.sh); die Spiel-JSON und ihr Verzeichnis müssen für steam beschreibbar sein. Bei status=203/EXEC zuerst Ausführungsrecht, Verzeichniszugriff und Mount-Optionen prüfen, dann systemctl reset-failed und kontrolliert starten. Keine pauschale Rechteöffnung. Live-Test der Heap-Anpassung steht aus.
+Nach jedem SteamCMD-Update setzt der Starter mit jq den Java-Heap auf -Xms1g und -Xmx6g; alle übrigen JVM-Optionen bleiben erhalten. Die Werte sind im Starter definiert. JSON-Fehler brechen den Start ab. jq gehört bereits zu den Framework-Grundpaketen. Der Starter bleibt root:steam 750 (bootstrap/apply-permissions.sh); die Spiel-JSON und ihr Verzeichnis müssen für steam beschreibbar sein. Bei status=203/EXEC zuerst Ausführungsrecht, Verzeichniszugriff und Mount-Optionen prüfen, dann systemctl reset-failed und kontrolliert starten. Keine pauschale Rechteöffnung.
 
 ## Updatecheck
 
@@ -54,6 +54,6 @@ Scheduler lokal aktivieren über /etc/server-tools/scheduler/scheduler-groups.co
 
 project-zomboid=enabled
 
-MQTT-Service `project-zomboid` verwendet ausschließlich Schema 2. Die bisherigen DB-Felder available_version/installed_version bleiben Downloadgrößen als Strings (Kompatibilität); available_gid/installed_gid stehen zusätzlich in details und in der Meldung. Keine Änderung des DB-Vertrags. Die Socket-Unit verweigert den Start bei einem Symlink oder einer vorhandenen Nicht-FIFO-Datei am Control-Pfad.
+MQTT-Service `project-zomboid` verwendet ausschließlich Schema 2. Die Nachrichtenfelder `db.available_version`/`db.installed_version` bleiben Downloadgrößen als Strings (Kompatibilität); available_gid/installed_gid stehen zusätzlich in details und in der Meldung. Die Socket-Unit verweigert den Start bei einem Symlink oder einer vorhandenen Nicht-FIFO-Datei am Control-Pfad.
 
 Offline-Test: bash tests/project-zomboid-manifest.sh (synthetische Daten, kein SteamCMD, MQTT oder systemd).

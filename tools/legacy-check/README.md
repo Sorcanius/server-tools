@@ -5,14 +5,14 @@ Manuelles, rein lesendes Inventur-Tool für bekannte Altlasten nach der Migratio
     sudo bash /opt/server-tools/tools/legacy-check/legacy-check.sh
     sudo bash /opt/server-tools/tools/legacy-check/legacy-check.sh --all
 
-Der zentrale Regelkatalog rules.conf enthält bekannte alte Pfade, Ersatzbedingung und Ersatzbeschreibung. Kein Shellcode. Neue Regeln können im Repository ergänzt werden. Es gibt keinen Löschmodus, keine automatischen Schedulerjobs, kein MQTT, keinen DB-Zugriff, keine temporären Dateien oder Logs. Die Ausgabe erfolgt auf stdout; Root ist wegen der geschützten Cron- und Scheduler-Konfiguration erforderlich. Python 3 wird bereits vom Framework benötigt.
+Der zentrale Regelkatalog rules.conf enthält bekannte alte Pfade, Ersatzbedingung und Ersatzbeschreibung. Kein Shellcode. Neue Regeln können im Repository ergänzt werden. Es gibt keinen Löschmodus, keine automatischen Schedulerjobs, kein MQTT, keine temporären Dateien oder Logs. Die Ausgabe erfolgt auf stdout; Root ist wegen der geschützten Cron- und Scheduler-Konfiguration erforderlich. Python 3 wird bereits vom Framework benötigt.
 
 ## Ersatzstatus
 
 - Für Jobs zählt die effektive Konfiguration des vorhandenen Scheduler-Readers (Gruppe UND Job, inklusive lokaler Overrides), außerdem vorhandenes Ersatzskript sowie Launcher/Cron. Nicht der Git-Branch. Ein erfolgreicher Ersatzjob-Lauf wird dadurch noch nicht nachgewiesen.
 - Für Zomboid werden der laufende Service mit dem neuen ExecStart und der aktive Socket geprüft; für Updatecheck bzw. Statusdatei zusätzlich der Ersatzjob bzw. gültige JSON-Manifeststatus.
 - mountcheck.sh wird dem Job mount-check zugeordnet. mountcheck.inf ist nur bei aktivem Ersatzjob und vollständiger Abdeckung der alten Mountpoints durch die aktuelle findmnt-Prüfliste ein Bereinigungskandidat. Fehlende Ziele werden gezählt, unklare oder nicht lesbare Listen ergeben UNKNOWN. Keine Mountoperationen.
-- send2mqtt.sh wird erst zum Bereinigungskandidaten, wenn die bekannten Altverbraucher (DebUpdate, Mountcheck, Zomboid-Starter/Update) entfernt sind, die Basis-Ersatzjobs debian-update und mount-check aktiv sind, kein Factorio-Hinweis vorliegt und die Referenzsuche keine verbleibenden Referenzen/Lesefehler liefert. Factorio-Hostname oder Factorio-Service ergeben KEEP; nicht eindeutig abfragbare Units UNKNOWN. Die Factorio-Migration und exakten alten Pfade sind noch offen; unbekannte Verbraucher außerhalb des Suchumfangs bleiben möglich. Der Status ist keine Löschfreigabe.
+- send2mqtt.sh wird erst zum Bereinigungskandidaten, wenn die bekannten Altverbraucher (DebUpdate, Mountcheck, Zomboid-Starter/Update) entfernt sind, die Basis-Ersatzjobs debian-update und mount-check aktiv sind, kein Factorio-Hinweis vorliegt und die Referenzsuche keine verbleibenden Referenzen/Lesefehler liefert. Factorio-Hostname oder Factorio-Service ergeben KEEP; nicht eindeutig abfragbare Units UNKNOWN. Unbekannte lokale Referenzen außerhalb des Suchumfangs bleiben möglich. Der Status ist keine Löschfreigabe.
 
 ## Referenzen
 

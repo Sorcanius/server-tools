@@ -56,15 +56,14 @@ rounding (Wh to 3 decimals per slot). Model version gti-noct-v2 identifies
 this change. Peak is the highest output interval mean, not instantaneous power.
 Daily energy is remaining energy for a partial day.
 
-## MQTT / DB
+## MQTT
 
 One info event per forecast date at
 home/device/server-tools/pv-forecast/info/<fqdn>, QoS 1, no retain.
-All chunks share forecast_id and generated_at_utc. intervals is a JSONB array
+All chunks share forecast_id and generated_at_utc. intervals is a JSON array
 of start_utc, end_utc, duration_seconds, power_w and energy_wh.
 Daily aggregate energy_wh, peak_w, peak_start_utc, complete_day, forecast_date
-and provider/model_version are allowlisted. The DB V3 projection serializes
-intervals as JSON text; existing consumers can continue to read the old keys.
+and provider/model_version are allowlisted. The `db` field (version 3) serializes intervals as JSON text.
 
 Additive interval diagnostics (no change to model_version or power model):
 - sun_azimuth_deg (true north=0, east=90, south=180) and sun_elevation_deg
@@ -94,15 +93,14 @@ Additive interval diagnostics (no change to model_version or power model):
 No raw coordinates, local MPPT identifiers or module profile are published.
 The index can be matched against the local configuration; it may change
 if the set of orientations changes. Solar positions can indirectly reveal
-location information, so protect access to the MQTT and DB data.
+location information, so protect access to the MQTT messages.
 Sources: https://gml.noaa.gov/grad/solcalc/solareqns.PDF and
 https://open-meteo.com/en/docs.
 MQTT delivery uses stdin rather than command-line arguments for large JSON.
-Actual broker message limits and storage overhead must be checked on rollout.
-Consumers should replace a displayed day only with a newer complete chunk;
-a failed publish can leave only some days updated. No forecast values are
+Check the broker's maximum message size before enabling the job.
+Each event represents a complete forecast chunk for its date; a failed publish can leave the set of transmitted dates incomplete. No forecast values are
 published if weather calculation fails. A new job run refreshes the snapshot;
-no replay queue yet. Errors use the existing error category.
+no replay queue. Errors use the existing error category.
 
 Run as server-tools via scheduler every 30 minutes, timeout 900 s.
 Enable pv-forecast in /etc/server-tools/scheduler/scheduler-groups.conf only

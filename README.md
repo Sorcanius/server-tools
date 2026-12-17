@@ -76,13 +76,13 @@ Cron ruft /usr/local/sbin/server-tools-launcher minütlich als root auf. Dieser 
 
 `development` dient der Entwicklung, `testing` der Integration und `main` der Freigabe. Die Branch-Auswahl erfolgt lokal in `sync.conf`. `status` bzw. `health-check` zeigt Konfiguration, Checkout, Sync-Zeitstempel, Launcher-Abgleich und Cron-Status. Siehe [bootstrap/README.md](bootstrap/README.md).
 
-## Stand
+## Framework-Funktionen
 
-Scheduler-Basis, MQTT, Debian-Update, Mount-Check und die erste Project-Zomboid-Migration sind implementiert und für kontrollierte Tests vorgesehen.
+Scheduler, MQTT, Debian-Update, Mount-Check und Project-Zomboid-Verwaltung sind enthalten.
 
 Neue Job-Gruppen werden lokal immer als deaktiviert angelegt. Erst ein lokales Opt-in unter /etc/server-tools/scheduler/scheduler-groups.conf aktiviert Jobs auf einem Gerät.
 
-Die Framework-Basis umfasst gemeinsamen Konfigurationsabgleich, Logrotation, Health-Check und strukturierte Fehlerdiagnostik. die Bereinigung von Altinstallationen bleibt eine getrennte Migration.
+Die Framework-Basis umfasst gemeinsamen Konfigurationsabgleich, Logrotation, Health-Check und strukturierte Fehlerdiagnostik.
 
 
 ## Strukturregeln
@@ -121,7 +121,7 @@ server-tools verwendet Least Privilege:
 
 ## Konfigurationsstandard
 
-Der verbindliche Soll-Standard für lokale Konfigurationen, Standardwerte, automatische Dateipflege, Backups, Validierung und Fehlermeldungen steht unter [docs/configuration-standard.md](docs/configuration-standard.md). Die Migration der bisherigen Mechanismen auf diesen Standard ist teilweise umgesetzt; die folgenden Abschnitte beschreiben den bisherigen Implementierungsstand.
+Der Konfigurationsstandard für lokale Konfigurationen, Standardwerte, automatische Dateipflege, Backups, Validierung und Fehlermeldungen steht unter [docs/configuration-standard.md](docs/configuration-standard.md).
 
 ## Scheduler-Grundsätze
 

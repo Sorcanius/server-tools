@@ -12,13 +12,13 @@ Lokale Overrides: /etc/server-tools/scheduler/jobs.local.conf
 
 Alle Gruppen werden bei erstmaligem Auftreten lokal als disabled ergänzt. Dadurch aktiviert eine GitHub-Änderung keine neue Geräte-Rolle automatisch.
 
-## Defaults (aktueller Laufzeitstand, vor Jitter-Migration)
+## Defaults
 
 - debian-update: 04:00 Uhr, Delay 0-7200 s, Gruppe base.
 - mount-check: stündlich, Delay 0-300 s, Gruppe base.
 - project-zomboid-update: Minute 25 und 55, 24/7, kein Delay, Gruppe project-zomboid.
 
-## Lokale Overrides (aktueller Laufzeitstand)
+## Lokale Overrides
 
 Unterstützt werden:
 
@@ -30,7 +30,7 @@ Unterstützt werden:
 
 Ein Job-Override aktiviert keine lokal deaktivierte Gruppe.
 
-## Verhalten (aktueller Laufzeitstand)
+## Verhalten
 
 - Random-Delay wird pro Ausführung neu bestimmt.
 - Catch-up nach Downtime innerhalb eines 24-h-Fensters.
@@ -52,22 +52,22 @@ Der Scheduler ermittelt aus der wirksamen Job-Konfiguration das nominelle Interv
 
 ## Automatische Startverzögerung (optional)
 
-The scheduler now supports a locally opt-in automatic delay pilot. Central `config/scheduler.conf` is reconciled to `/etc/server-tools/scheduler/scheduler.conf` using the shared configuration lifecycle. Set `automatic_delay_enabled=true` only for a controlled pilot after offline checks. The default remains false until the documented live acceptance gate; legacy numeric defaults remain in jobs.conf during this transition. Active numeric job overrides retain random-delay semantics, including zero; comments are not overrides. The automatic parameters support nonnegative integer limits through 999999 seconds and a decimal multiplier >=1 (up to six integral and six fractional digits).
+The scheduler supports locally configurable automatic delay. Central `config/scheduler.conf` is reconciled to `/etc/server-tools/scheduler/scheduler.conf` using the shared configuration lifecycle. Set `automatic_delay_enabled=true` to enable it locally after checking the configuration. The default is false; numeric defaults are defined in jobs.conf. Active numeric job overrides retain random-delay semantics, including zero; comments are not overrides. The automatic parameters support nonnegative integer limits through 999999 seconds and a decimal multiplier >=1 (up to six integral and six fractional digits).
 
-Automatic dispatch uses the backward-shifted nominal slot and residual asynchronous wait, without a new pending file. The existing last-scheduled and last-launch state remains; a legacy pending entry is superseded when an automatic slot is successfully dispatched. Configuration fingerprints are rechecked under the repository lock before script execution. A configuration change can skip the old attempt; the next valid slot resumes operation. Explicit/legacy random delays preserve an outstanding slot instead of overwriting it at every new nominal slot. Short transition gaps remain possible. Offline helper tests and shell syntax are included in CI; live timing, DST, interrupted launch, stale pending and rollout/rollback acceptance remain open. No activation of automatic defaults in this commit.
+Automatic dispatch uses the backward-shifted nominal slot and residual asynchronous wait, without a new pending file. The existing last-scheduled and last-launch state remains; a legacy pending entry is superseded when an automatic slot is successfully dispatched. Configuration fingerprints are rechecked under the repository lock before script execution. A configuration change can skip the old attempt; the next valid slot resumes operation. Explicit/legacy random delays preserve an outstanding slot instead of overwriting it at every new nominal slot. Short transition gaps remain possible. Offline helper tests and shell syntax checks are included in CI.
 
-### Implementierungsstand – Job-Telemetrie (2026-12-11)
+### Job-Telemetrie
 
 `config/jobs.conf` enthält zusätzlich den fachlichen MQTT-Servicenamen, den zentralen Default für `run_telemetry` und `expected_duration_s` (null = kein Soft-Limit). Die beiden letzten Parameter sind in `/etc/server-tools/scheduler/jobs.local.conf` lokal überschreibbar. Heartbeat und Monitoring haben standardmäßig false, die übrigen Jobs true. Ein positives Soft-Limit erfordert true; es ändert nicht den Timeout. Die vorhandenen Konfigurationsdateien werden mit der gemeinsamen Bibliothek ergänzt.
 
-Der Scheduler erzeugt pro Dispatch eine run_id und übergibt den nominellen Slot. Der Runner reicht den Kontext auch beim Benutzerwechsel an fachliche Sender weiter. Der separate MQTT-Service `job-run` meldet bei aktivierter Telemetrie laufende und abgeschlossene Skriptaufrufe; konfigurativ veraltete oder bereits laufende Versuche werden als skipped ohne Startzeit gemeldet. Die Publikation ist best effort und auf fünf Sekunden plus zwei Sekunden Kill-Grace begrenzt; der Skriptstart wartet nicht auf den Netzwerkempfänger. Fehlergründe sind feste technische Codes ohne rohe Logdaten. GNU timeout liefert 124 bzw. 137; diese Codes können auch aus einem Skript stammen, sodass der Timeout-Status vorläufig auf der Exitcode-Konvention beruht. Der Runner kann bei hartem Prozess- oder Hostausfall keine Abschlussmeldung garantieren. Manuelle alte Runner-Aufrufe ohne Kontext bleiben möglich.
+Der Scheduler erzeugt pro Dispatch eine run_id und übergibt den nominellen Slot. Der Runner reicht den Kontext auch beim Benutzerwechsel an fachliche Sender weiter. Der separate MQTT-Service `job-run` meldet bei aktivierter Telemetrie laufende und abgeschlossene Skriptaufrufe; konfigurativ veraltete oder bereits laufende Versuche werden als skipped ohne Startzeit gemeldet. Die Publikation ist best effort und auf fünf Sekunden plus zwei Sekunden Kill-Grace begrenzt; der Skriptstart wartet nicht auf den MQTT-Versand. Fehlergründe sind feste technische Codes ohne rohe Logdaten. GNU timeout liefert 124 bzw. 137; diese Codes können auch aus einem Skript stammen, sodass der Timeout-Status vorläufig auf der Exitcode-Konvention beruht. Der Runner kann bei hartem Prozess- oder Hostausfall keine Abschlussmeldung garantieren. Manuelle alte Runner-Aufrufe ohne Kontext bleiben möglich.
 
 Bestehende fachliche und generische Jobmeldungen bleiben zur Rückwärtskompatibilität erhalten.
 
-### Implementierungsstand – vollständige Konfigurationssnapshots (2026-12-11)
+### Vollständige Konfigurationssnapshots
 
 Der Scheduler übergibt nach der regulären Jobplanung seine effektive Konfiguration an `scheduler/config-snapshot.py`. Der neue MQTT-Service `config-snapshot` meldet die vollständige gültige Konfiguration: alle Gruppen und Jobs einschließlich deaktivierter Einträge, fachlicher MQTT-Servicename, Einzel- und Gruppenfreigabe, Cron-Plan, nominelles Intervall, Delay-Quelle/Obergrenze/automatischer Offset, Timeout, Soft-Limit, Lifecycle-Einstellung, tatsächlich wirksame Dienstliste (bei deaktiviertem Dienstmonitoring leer), IANA-Cron-Zeitzone und Checkout-Revision. Es werden ausschließlich diese freigegebenen Felder übertragen, keine Credentials, Benutzer-Overrides oder beliebige Konfigurationsinhalte. Der Snapshot beschreibt Soll-Konfiguration, keine erfolgreiche Ausführung oder Dienstgesundheit.
 
-`snapshot_interval_s` in `/etc/server-tools/scheduler/scheduler.conf` ist lokal überschreibbar (60..604800 s, Standard 3600). Der zeitliche Bucket wird um den deterministischen Geräteoffset gemäß der gemeinsamen Delay-Formel verschoben, auch während des Job-Jitter-Piloten; Versand erfolgt beim nächsten minütlichen Dispatch, nicht sekundengenau. Erstversand nach Boot/Verlust des flüchtigen State, Änderung der effektiven Snapshot-Daten (einschließlich Revision/Zeitzone) und neue periodische Fälligkeit lösen eine Übertragung aus. Kein wartender Prozess zwischen Dispatches. In `/run/server-tools/locks/config-snapshot.json` bleiben ausschließlich Geräte-ID, Hash und Bucket der letzten brokerbestätigten Übertragung. Bei fehlgeschlagenem Versand bleibt der vorherige Stand und der nächste Dispatch versucht erneut. Periodische Vollmeldungen bleiben erforderlich. Kein zusätzlicher Anwendungs-ACK.
+`snapshot_interval_s` in `/etc/server-tools/scheduler/scheduler.conf` ist lokal überschreibbar (60..604800 s, Standard 3600). Der zeitliche Bucket wird um den deterministischen Geräteoffset gemäß der gemeinsamen Delay-Formel verschoben, auch bei optionaler automatischer Startverzögerung; Versand erfolgt beim nächsten minütlichen Dispatch, nicht sekundengenau. Erstversand nach Boot/Verlust des flüchtigen State, Änderung der effektiven Snapshot-Daten (einschließlich Revision/Zeitzone) und neue periodische Fälligkeit lösen eine Übertragung aus. Kein wartender Prozess zwischen Dispatches. In `/run/server-tools/locks/config-snapshot.json` bleiben ausschließlich Geräte-ID, Hash und Bucket der letzten brokerbestätigten Übertragung. Bei fehlgeschlagenem Versand bleibt der vorherige Stand und der nächste Dispatch versucht erneut. Periodische Vollmeldungen bleiben erforderlich. Kein zusätzlicher Anwendungs-ACK.
 
 Ungültige Snapshot-Konfiguration oder unbekannte Zeitzone verhindert die Vollmeldung; es gibt keine fiktive leere Liste als Ersatz für ungültige aktive Dienstkonfiguration. Fehler werden lokal geloggt, der Snapshot-Versand blockiert nicht den unabhängigen Job-Dispatch (der Netzwerkversuch ist auf 5 s plus 2 s Kill-Grace begrenzt und erfolgt danach).

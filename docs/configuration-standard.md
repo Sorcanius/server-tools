@@ -1,6 +1,6 @@
 # Verbindlicher Konfigurationsstandard für server-tools
 
-Beschlossen am 02.12.2026. Dieser Standard gilt für neue und bestehende automatisch verwaltete lokale Konfigurationen. Die bestehenden Implementierungen werden in einem gesonderten Migrationsschritt daran angepasst. Die Dokumentation beschreibt die Soll-Architektur, nicht bereits vollständig umgesetztes Verhalten.
+Dieser Standard beschreibt die gemeinsame Konfigurationsbibliothek und die Anforderungen an automatisch verwaltete lokale Konfigurationen. Die komponentenspezifische Unterstützung ist in den folgenden Abschnitten beschrieben.
 
 ## Geltungsbereich und Verantwortlichkeiten
 
@@ -131,9 +131,9 @@ Passwörter, Tokens, private Schlüssel und andere vertrauliche Werte dürfen we
 
 ## Gemeinsame Bibliothek und komponentenbezogene Ablage
 
-Nur die Verarbeitungslogik wird zentralisiert. Die zentralen Vorlagen und lokalen Overrides bleiben den jeweiligen Komponenten zugeordnet: `jobs/<name>/`, `services/<name>/`, `projects/<name>/` und `tools/<name>/`, jeweils im Checkout bzw. unter `/etc/server-tools/`. Übergreifende Einstellungen bleiben in den Framework-Bereichen `config/` und `scheduler/`; Zugangsdaten bleiben im geschützten Bereich `credentials/`. Bestehende Pfade werden erst bei der jeweiligen Migration angepasst.
+Nur die Verarbeitungslogik wird zentralisiert. Die zentralen Vorlagen und lokalen Overrides bleiben den jeweiligen Komponenten zugeordnet: `jobs/<name>/`, `services/<name>/`, `projects/<name>/` und `tools/<name>/`, jeweils im Checkout bzw. unter `/etc/server-tools/`. Übergreifende Einstellungen bleiben in den Framework-Bereichen `config/` und `scheduler/`; Zugangsdaten bleiben im geschützten Bereich `credentials/`.
 
-Die gemeinsame Bibliothek `lib/config.py` bietet die allgemeine Verarbeitung von einfachen einzeiligen `key=value`-Dateien als Daten, nicht als Shellcode. Zentrale aktive Zuweisungen definieren gültige Schlüssel und Standardwerte. Lokale aktive Zuweisungen überschreiben diese. Werte werden als Strings gelesen, damit z. B. Kennungen mit führenden Nullen, leere Werte und literal `null` nicht implizit umgewandelt werden. Datentypen, erforderliche Werte und Wertebereiche prüft die jeweilige Komponente. Unquotierte Werte werden getrimmt; ein mit Leerzeichen abgesetztes # beginnt einen Kommentar. Einfache Anführungszeichen sind literal, doppelte folgen JSON-String-Escapes. Keine Variablen- oder Kommandoexpansion. Bestehende ENV-Dateien werden erst nach Prüfung ihrer Syntax und Verbraucher migriert.
+Die gemeinsame Bibliothek `lib/config.py` bietet die allgemeine Verarbeitung von einfachen einzeiligen `key=value`-Dateien als Daten, nicht als Shellcode. Zentrale aktive Zuweisungen definieren gültige Schlüssel und Standardwerte. Lokale aktive Zuweisungen überschreiben diese. Werte werden als Strings gelesen, damit z. B. Kennungen mit führenden Nullen, leere Werte und literal `null` nicht implizit umgewandelt werden. Datentypen, erforderliche Werte und Wertebereiche prüft die jeweilige Komponente. Unquotierte Werte werden getrimmt; ein mit Leerzeichen abgesetztes # beginnt einen Kommentar. Einfache Anführungszeichen sind literal, doppelte folgen JSON-String-Escapes. Keine Variablen- oder Kommandoexpansion.
 
 Python-Aufrufer verwenden `effective()` und `sync()`; Shell-Aufrufer können die CLI verwenden:
 
@@ -142,7 +142,7 @@ python3 /opt/server-tools/lib/config.py read --defaults /path/to/defaults.conf -
 python3 /opt/server-tools/lib/config.py sync --defaults /path/to/defaults.conf --local /path/to/local.conf --gid 0 --mode 600
 ```
 
-Der lesende Aufruf liefert die effektiven Stringwerte als JSON auf stdout (nicht protokollieren, wenn vertraulich). Fehler werden als strukturierte, wertfreie JSON-Diagnosen auf stderr ausgegeben. Die späteren Aufrufer übernehmen lokale Protokollierung, fachliche Fehler, MQTT-Publishing und die ausdrücklich freigegebene Behandlung nicht vertraulicher Werte. Der schreibende Aufruf erfordert root und bereits bereitgestellte sichere Elternverzeichnisse. Rechte werden bei neuen Dateien und Inhaltsänderungen explizit gesetzt; zu weitreichende bestehende Rechte werden abgelehnt. Ein Lock serialisiert Bibliotheksaufrufe; zusätzliche Änderungsprüfungen erkennen zwischenzeitliche manuelle Änderungen, schließen aber das sehr kleine verbleibende Zeitfenster zwischen letzter Prüfung und Austausch durch nicht kooperierende Editoren nicht vollständig. Die Backups liegen root-only unter .backups/ im jeweiligen lokalen Konfigurationsverzeichnis.
+Der lesende Aufruf liefert die effektiven Stringwerte als JSON auf stdout (nicht protokollieren, wenn vertraulich). Fehler werden als strukturierte, wertfreie JSON-Diagnosen auf stderr ausgegeben. Die Aufrufer übernehmen lokale Protokollierung, fachliche Fehler, MQTT-Publishing und die ausdrücklich freigegebene Behandlung nicht vertraulicher Werte. Der schreibende Aufruf erfordert root und bereits bereitgestellte sichere Elternverzeichnisse. Rechte werden bei neuen Dateien und Inhaltsänderungen explizit gesetzt; zu weitreichende bestehende Rechte werden abgelehnt. Ein Lock serialisiert Bibliotheksaufrufe; zusätzliche Änderungsprüfungen erkennen zwischenzeitliche manuelle Änderungen, schließen aber das sehr kleine verbleibende Zeitfenster zwischen letzter Prüfung und Austausch durch nicht kooperierende Editoren nicht vollständig. Die Backups liegen root-only unter .backups/ im jeweiligen lokalen Konfigurationsverzeichnis.
 
 Die Bibliothek kann unabhängig getestet werden:
 
@@ -153,27 +153,24 @@ python3 tests/config.py
 Die Dateisystemtests benötigen root und verwenden ein temporäres Verzeichnis unter /root. Ohne root werden sie übersprungen.
 
 
-### Migration sync.conf – erster Teilschritt
+### sync.conf – Dateipflege
 
 Der Dispatcher verwendet für die automatische Pflege von `/etc/server-tools/config/sync.conf` nun die gemeinsame Bibliothek mit der zentralen Vorlage `config/sync.conf`, root:root und Modus 0600. Vorhandene lokale aktive Werte und Kommentare bleiben erhalten; neue Schlüssel werden auskommentiert ergänzt, entfernte aktive Schlüssel gekennzeichnet und Änderungen gesichert. Fehler bei der Dateipflege werden lokal gemeldet und brechen nicht allein deshalb unabhängige Jobs ab.
 
-Der erste Teilschritt betraf ausschließlich die Dateipflege. Die anschließende Laufzeitmigration ist im folgenden Abschnitt beschrieben.
-
-
-### Migration sync.conf – Launcher
+### sync.conf – Launcher
 
 Der Launcher verwendet die unabhängig installierte Kopie derselben Bibliothek unter `/usr/local/lib/server-tools/config.py` (root:root 0600; Verzeichnis 0700). Erstinstallation und ausdrückliches `launcher-update` installieren bzw. aktualisieren beide Dateien unter Launcher- und Repository-Sperre. Die Dateien werden einzeln atomar ausgetauscht, kompatibler Helper zuerst; kein automatisches Launcher-Update.
 
 Die drei Sync-Parameter müssen positive ganze Sekunden zwischen 1 und 999999 sein. Die zentrale Datei liefert aktuelle Standards; bei nicht lesbarer zentraler Datei gelten die eingebauten Wiederherstellungsstandards (3600/300/120) mit sichtbarer Fehlerdiagnose. Gültige lokale Overrides gelten auch dann. Ungültige zentrale oder lokale Werte werden nicht stillschweigend ersetzt: automatische Git-Synchronisierung wird ausgesetzt, vorhandene vertrauenswürdige Checkouts können weiterhin unabhängige Jobs dispatchen. Ein normaler manueller Sync meldet einen Fehler. `check-config` prüft die Werte ohne Git-Sync oder Jobstart. `repair-sync` erzwingt explizit einen einmaligen Sync mit Wiederherstellungswerten, ohne lokale Overrides zu ändern oder Sicherheitsprüfungen zu umgehen. Unsichere oder beschädigte nichtleere Checkouts werden weiterhin nicht automatisch gelöscht.
 
-Launcher-Diagnosen werden lokal ausgegeben und bei vorhandenem vertrauenswürdigem Checkout über die vorhandene MQTT-Bibliothek unter dem Service `server-tools-launcher` best-effort veröffentlicht (maximal 10 Sekunden je Meldung). Bei nicht verwendbarem MQTT bleibt das lokale Log. Der allgemeine MQTT-Fehlermeldeadapter für alle Konfigurationsverbraucher bleibt ein gesonderter Integrationsschritt. Die bestehenden Shell-ENV-Verbraucher werden in diesem Schritt nicht migriert.
+Launcher-Diagnosen werden lokal ausgegeben und bei vorhandenem vertrauenswürdigem Checkout über die vorhandene MQTT-Bibliothek unter dem Service `server-tools-launcher` best-effort veröffentlicht (maximal 10 Sekunden je Meldung). Bei nicht verwendbarem MQTT bleibt das lokale Log.
 
 Tests: `python3 -B tests/config.py`, anschließend auf dem Zielgerät nach explizitem `launcher-update` die Befehle `check-config`, `sync` und bei Bedarf `repair-sync` prüfen.
 
-### Migration Scheduler
+### Scheduler
 
-Die Gruppen und Job-Overrides werden aus config/jobs.conf abgeleitet und durch lib/config.py gepflegt. Gruppen bleiben standardmäßig deaktiviert. Der Scheduler liest die effektiven Werte als JSON aus der gemeinsamen Bibliothek; bestehende aktive Freigaben bleiben erhalten. Ungültige bekannte Overrides führen zum Abbruch des Scheduler-Laufs. Die Cron-Auswertung bleibt beim Scheduler. MQTT-ENV-Dateien behalten bis zur gesonderten Verbraucherprüfung ihre bisherige Syntax.
+Die Gruppen und Job-Overrides werden aus config/jobs.conf abgeleitet und durch lib/config.py gepflegt. Gruppen bleiben standardmäßig deaktiviert. Der Scheduler liest die effektiven Werte als JSON aus der gemeinsamen Bibliothek; bestehende aktive Freigaben bleiben erhalten. Ungültige bekannte Overrides führen zum Abbruch des Scheduler-Laufs. Die Cron-Auswertung bleibt beim Scheduler.
 
-### Migration Credential-Dateien
+### Credential-Dateien
 
-Die bisherige ENV-Synchronisierung verwendet nun lib/config.py. MQTT-Verbraucher lesen effektive Werte über read-credentials; kein source der Credential-Datei. Mehrdeutige Shell-Expansionen und Escape-Syntax werden sowohl beim Lesen als auch beim Abgleich abgelehnt. Bestehende eindeutige Literalwerte bleiben unverändert. Integrationstest mit lokalen Zugangsdaten erforderlich; keine Ausgabe der Werte.
+Die bisherige ENV-Synchronisierung verwendet nun lib/config.py. MQTT-Verbraucher lesen effektive Werte über read-credentials; kein source der Credential-Datei. Mehrdeutige Shell-Expansionen und Escape-Syntax werden sowohl beim Lesen als auch beim Abgleich abgelehnt. Bestehende eindeutige Literalwerte bleiben unverändert. Bei lokalen Funktionstests keine Zugangsdaten ausgeben.

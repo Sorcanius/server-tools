@@ -1,6 +1,6 @@
-# Migration / Rollout-Checkliste
+# Migration bestehender Installationen
 
-Die neuen Jobs werden zunächst parallel zu bestehenden Installationen getestet. Altlasten werden erst nach positiven Tests und beim beginnenden Rollout entfernt.
+Vor dem Entfernen ersetzter Komponenten die lokale Konfiguration und Funktion prüfen. Doppelte aktive Zeitpläne vermeiden.
 
 ## Vor Cleanup prüfen
 
@@ -12,7 +12,7 @@ Die neuen Jobs werden zunächst parallel zu bestehenden Installationen getestet.
 - Disk-Check-Queue bei Broker-Ausfall und Wiederverbindung mit unveränderter Event-ID prüfen (ohne destruktiven Datenträgertest).
 - systemd-Units wurden per Dry-Run und anschließend kontrolliert geprüft.
 
-## Später automatisierbare Altlasten
+## Manuelle Bereinigung ersetzter Komponenten
 
 Erst danach können kontrolliert entfernt werden:
 
@@ -22,4 +22,4 @@ Erst danach können kontrolliert entfernt werden:
 - /opt/send2mqtt.sh,
 - alte projektspezifische Zomboid-Helfer unter /mnt/steamcmd, soweit vollständig ersetzt.
 
-Die Bereinigung soll als eigener Migrationsschritt mit Bestandsprüfung/Dry-Run umgesetzt werden; sie ist noch nicht aktiv.
+Das Werkzeug `tools/legacy-check/` unterstützt die rein lesende Bestandsprüfung. Es löscht keine Dateien. Eine manuelle Entfernung erfordert die Prüfung aller verbleibenden Referenzen.
