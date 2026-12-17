@@ -6,7 +6,7 @@ Beschlossen am 02.12.2026. Dieser Standard gilt für neue und bestehende automat
 
 - Das Git-Repository ist die alleinige Quelle der zentralen Standardwerte und der gültigen Konfigurationsparameter.
 - Gerätespezifische Abweichungen liegen ausschließlich unter `/etc/server-tools/`, außerhalb des Checkouts. Sie werden niemals nach Git übertragen.
-- Gerätespezifisch variable betriebliche Einstellungen sollen lokal konfigurierbar sein, etwa Schwellwerte, Zeitpläne, Timeouts und Pfade. Welche Parameter eine Komponente konkret anbietet, wird gesondert festgelegt. Stabile Schnittstellen wie MQTT-Topic-Struktur, Payload- und Datenbankvertrag sind keine beliebigen lokalen Overrides.
+- Gerätespezifisch variable betriebliche Einstellungen sollen lokal konfigurierbar sein, etwa Schwellwerte, Zeitpläne, Timeouts und Pfade. Welche Parameter eine Komponente konkret anbietet, wird gesondert festgelegt. Stabile Schnittstellen wie MQTT-Topic-Struktur, Payload-Vertrag sind keine beliebigen lokalen Overrides.
 - Zugangsdaten sind ausschließlich lokal zu speichern; es gibt keine echten geheimen Standardwerte im Repo. Neue Scheduler-Gruppen sind ohne explizites lokales Opt-in deaktiviert. Bootstrap-Authentifizierung und Schlüsselmaterial behalten ihre besonderen Sicherheitsanforderungen.
 - Eine gemeinsame Synchronisierungsroutine soll die Dateipflege für alle verwalteten Konfigurationen übernehmen. Fachliche Validierung und Verwendung bleiben Aufgabe der jeweiligen Komponente.
 
@@ -127,13 +127,7 @@ Gekürzter Beispielpayload (der vollständige Event-Envelope wird weiterhin durc
 }
 ```
 
-Passwörter, Tokens, private Schlüssel und andere vertrauliche Werte dürfen weder in Logs noch in MQTT oder der Datenbank erscheinen. Fehlerhafte Eingabezeilen und Parser-Ausnahmen sind vor dem Logging entsprechend zu behandeln. Wenn MQTT selbst nicht verwendbar ist, ist die lokale Logmeldung der Rückfallweg. Keine rekursive MQTT-Fehlermeldung. Datenbankfelder bleiben ausdrücklich über den bestehenden `payload.db`-Vertrag freigegeben.
-
-## Umsetzung und Migration
-
-Dieser Standard ersetzt langfristig die unterschiedlichen bisherigen Synchronisierungsverfahren. Vor der Migration werden die bestehenden Verbraucher und Berechtigungen pro Datei geprüft. Bestehende gültige aktive Overrides bleiben erhalten; neue Gruppen bleiben ohne Opt-in deaktiviert. Die Migration einschließlich gemeinsamer Implementierung, Offline-Tests und kontrollierter Prüfung auf dem DevContainer ist noch offen.
-
-
+Passwörter, Tokens, private Schlüssel und andere vertrauliche Werte dürfen weder in Logs noch in MQTT erscheinen. Fehlerhafte Eingabezeilen und Parser-Ausnahmen sind vor dem Logging entsprechend zu behandeln. Wenn MQTT selbst nicht verwendbar ist, ist die lokale Logmeldung der Rückfallweg. Keine rekursive MQTT-Fehlermeldung. 
 
 ## Gemeinsame Bibliothek und komponentenbezogene Ablage
 
@@ -150,7 +144,7 @@ python3 /opt/server-tools/lib/config.py sync --defaults /path/to/defaults.conf -
 
 Der lesende Aufruf liefert die effektiven Stringwerte als JSON auf stdout (nicht protokollieren, wenn vertraulich). Fehler werden als strukturierte, wertfreie JSON-Diagnosen auf stderr ausgegeben. Die späteren Aufrufer übernehmen lokale Protokollierung, fachliche Fehler, MQTT-Publishing und die ausdrücklich freigegebene Behandlung nicht vertraulicher Werte. Der schreibende Aufruf erfordert root und bereits bereitgestellte sichere Elternverzeichnisse. Rechte werden bei neuen Dateien und Inhaltsänderungen explizit gesetzt; zu weitreichende bestehende Rechte werden abgelehnt. Ein Lock serialisiert Bibliotheksaufrufe; zusätzliche Änderungsprüfungen erkennen zwischenzeitliche manuelle Änderungen, schließen aber das sehr kleine verbleibende Zeitfenster zwischen letzter Prüfung und Austausch durch nicht kooperierende Editoren nicht vollständig. Die Backups liegen root-only unter .backups/ im jeweiligen lokalen Konfigurationsverzeichnis.
 
-Noch nicht angeschlossen: zentraler Dispatcher, bestehende Konfigurationsverbraucher, Bootstrapping der Verzeichnisse, MQTT-Fehlermeldungen. Die Bibliothek kann vor der Migration unabhängig getestet werden:
+Die Bibliothek kann unabhängig getestet werden:
 
 ```bash
 python3 tests/config.py

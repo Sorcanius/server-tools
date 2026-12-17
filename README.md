@@ -74,7 +74,7 @@ Cron ruft /usr/local/sbin/server-tools-launcher minütlich als root auf. Dieser 
 
 ## Release-Kanäle und Framework-Prüfung
 
-`development` dient der Entwicklung, `testing` der Integration und `main` der Freigabe. Die Branch-Auswahl erfolgt lokal in `sync.conf`. `status` bzw. `health-check` zeigt Konfiguration, Checkout, Sync-Zeitstempel, Launcher-Abgleich und Cron-Status. Siehe [bootstrap/README.md](bootstrap/README.md) und [Framework-Checkliste](docs/framework-checklist.md).
+`development` dient der Entwicklung, `testing` der Integration und `main` der Freigabe. Die Branch-Auswahl erfolgt lokal in `sync.conf`. `status` bzw. `health-check` zeigt Konfiguration, Checkout, Sync-Zeitstempel, Launcher-Abgleich und Cron-Status. Siehe [bootstrap/README.md](bootstrap/README.md).
 
 ## Stand
 
@@ -82,7 +82,7 @@ Scheduler-Basis, MQTT, Debian-Update, Mount-Check und die erste Project-Zomboid-
 
 Neue Job-Gruppen werden lokal immer als deaktiviert angelegt. Erst ein lokales Opt-in unter /etc/server-tools/scheduler/scheduler-groups.conf aktiviert Jobs auf einem Gerät.
 
-Die Framework-Basis umfasst gemeinsamen Konfigurationsabgleich, Logrotation, Health-Check und strukturierte Fehlerdiagnostik. Integrationsprüfung und Freigabe siehe docs/framework-checklist.md; die Bereinigung von Altinstallationen bleibt eine getrennte Migration.
+Die Framework-Basis umfasst gemeinsamen Konfigurationsabgleich, Logrotation, Health-Check und strukturierte Fehlerdiagnostik. die Bereinigung von Altinstallationen bleibt eine getrennte Migration.
 
 
 ## Strukturregeln
@@ -138,16 +138,16 @@ Aktuelle zentrale Defaults:
 
 Random-Delays gehören in Scheduler-/Konfiguration und nicht in die Fachskripte.
 
-## MQTT- und Datenbankschnittstelle
+## MQTT-Nachrichtenformat
 
-Alle server-tools-Sender verwenden das Ereignisformat `schema_version: 2` unter `home/device/server-tools/<service>/<category>/<fqdn>`. Legacy-Publishing aus diesem Repository entfällt. Alte externe Skripte und Node-RED-Empfänger müssen separat geprüft werden.
+Alle server-tools-Sender verwenden das Ereignisformat `schema_version: 2` unter `home/device/server-tools/<service>/<category>/<fqdn>`. Legacy-Publishing aus diesem Repository entfällt.
 
 - `system`: dauerhafte `device_id`, Hostname, FQDN, Benutzer, IP, MAC, OS, Kernel, Architektur und Ereigniszeit (UTC/lokal).
-- `service.name`: repositoryweit eindeutiger, stabiler Komponentenname (Kleinbuchstaben, Zahlen, Bindestriche); erste Topic-Ebene nach `server-tools`. Unabhängig von der Einordnung als Job, Service, Tool oder Projekt. SQL-Tabellenname durch Ersetzen von Bindestrichen mit Unterstrichen.
+- `service.name`: repositoryweit eindeutiger, stabiler Komponentenname (Kleinbuchstaben, Zahlen, Bindestriche); erste Topic-Ebene nach `server-tools`. Unabhängig von der Einordnung als Job, Service, Tool oder Projekt.
 - `details`: unveränderte fachliche Daten inklusive category, message und exit_code.
 - Zulässige Ereigniskategorien: `critical`, `error`, `warning`, `success`, `heartbeat`, `info`, `unknown`, `debug`. `debug` ist für technische Diagnoseinformationen vorgesehen. Bestehende Sender und ihre Kategorien bleiben unverändert.
-- `db`: ausschließlich freigegebene, flache SQL-Spaltennamen ohne redundante Strukturpräfixe. Der [Datenbankvertrag](docs/database-contract.md) definiert V3: ausschließlich skalare DB-Werte, freigegebene Arrays/Objekte als JSON-Strings mit SQL-Zieltyp TEXT; native fachliche Strukturen in details bleiben erhalten. Die gemeinsame Bibliothek erzeugt V3 einschließlich `device_id`; ältere vorbereitete V2-Ereignisse werden unverändert veröffentlicht, V1 wird aus dem ursprünglichen Envelope auf V2 projiziert. Empfänger und bestehende Tabellen separat prüfen.
-- `db.time` ist der UTC-Ereigniszeitpunkt aus `system.timestamp_utc` als ISO-8601-String, in SQL als timestamptz speichern; nicht durch Empfangszeit ersetzen. Service und MQTT-Schemaversion bleiben außerhalb von db.
+- `db`: flache skalare Nutzdaten; freigegebene Arrays und Objekte werden als JSON-Strings übertragen. Native fachliche Strukturen bleiben in `details`. Neue Ereignisse verwenden `db_version: 3` einschließlich `device_id`; vorbereitete V2-Ereignisse bleiben unverändert, V1 wird auf V2 projiziert.
+- `db.time` ist der UTC-Ereigniszeitpunkt aus `system.timestamp_utc` als ISO-8601-String. Service und MQTT-Schemaversion bleiben außerhalb von db.
 - MQTT QoS 1 ohne Retain für Jobs, Heartbeat und Disk-Check. Pi-hole behält seinen persistenten QoS-0-Publisher und kennzeichnet den Zielstream in `details.target` / `db.target`.
 - Disk-Check speichert vollständige MQTT-Ereignisse lokal vor dem Publish und behält bei Wiederholung event_id und Zeitstempel. QoS 1 kann Duplikate verursachen. Alte Text-Queue-Dateien werden mit Kennzeichen `db.legacy_queue` übernommen; deren ursprünglicher Ereigniszeitpunkt ist nicht rekonstruierbar.
 
@@ -157,18 +157,18 @@ Topic-Beispiele (jeweils relativ zu `home/device/server-tools/`):
 
 | Subscription | Zweck |
 | --- | --- |
-| `#` | Zentraler Datenbankexport |
+| `#` | Alle Meldungen |
 | `pi-usb-disk-check/#` | Alle Festplattenmeldungen |
 | `+/error/#` | Alle Fehler |
 | `+/critical/#` | Alle kritischen Meldungen |
 | `heartbeat/heartbeat/+` | Heartbeats aller Geräte |
 | `+/+/201-DevContainer` | Alle Meldungen des angegebenen FQDN |
 
-Jedes Ereignis wird nur auf seinem neuen Topic veröffentlicht. Kein paralleles Publishing auf der vorherigen Topic-Struktur. Das äußere `schema_version: 2` bleibt unverändert. Neu erzeugte Ereignisse verwenden `db_version: 3`; Empfänger müssen während des gestaffelten Rollouts V1, V2 und V3 entsprechend ihrer tatsächlichen Unterstützung unterscheiden. Vor Übernahme nach testing/main insbesondere bisherige JSONB-Spalten und automatische Typzuordnung prüfen; server-tools führt keine DDL aus. Empfänger mit alter kategoriespezifischer Subscription müssen angepasst werden. Bei einem gemeinsamen Eingang erfolgt die Benachrichtigungsfilterung per Service oder Kategorie (ODER), damit überlappende Regeln nicht doppelt weiterleiten.
+Jedes Ereignis wird nur auf seinem neuen Topic veröffentlicht. Kein paralleles Publishing auf der vorherigen Topic-Struktur. Das äußere `schema_version: 2` bleibt unverändert. Neu erzeugte Ereignisse verwenden `db_version: 3`.
 
-Heartbeat-Standardintervall: 60 Sekunden; empfohlener Offline-Timeout: 2,2 × effektives `interval_s` (132 Sekunden beim neuen Standard, 660 Sekunden beim bisherigen 300-s-Intervall). Empfänger müssen während des gestaffelten Rollouts die tatsächlich gemeldeten Intervalle berücksichtigen. Der Dispatcher veröffentlicht die tatsächlich ausgecheckte Git-Revision und den Branch früh im Ablauf unter `/var/lib/server-tools/public/revision` und `/var/lib/server-tools/public/branch`; .git bleibt root-only. MQTT enthält `system.git_branch` und `db.git_branch` (String oder null).
+Heartbeat-Standardintervall: 60 Sekunden. Der Dispatcher veröffentlicht die tatsächlich ausgecheckte Git-Revision und den Branch früh im Ablauf unter `/var/lib/server-tools/public/revision` und `/var/lib/server-tools/public/branch`; .git bleibt root-only. MQTT enthält `system.git_branch` und `db.git_branch` (String oder null).
 
-Keine Zugangsdaten ins Repository übernehmen. Node-RED und Datenbankschema sind getrennte Rollout-Schritte. Die optionale zentrale SQL-Auswertung (Entwicklungsstand) befindet sich unter [database/](database/README.md); sie wird ausschließlich explizit durch den Datenbankbetreiber installiert.
+Keine Zugangsdaten ins Repository übernehmen.
 
 ## Dauerhafte Geräteidentität
 
@@ -178,7 +178,7 @@ Der root-Dispatcher initialisiert bei Installation und auf bestehenden Geräten 
 - `system.device_id` und `db.device_id` sind bei neuen regulären Ereignissen identisch. Framework-Diagnosen vor erfolgreicher Initialisierung dürfen ausnahmsweise null enthalten, um Fehler sichtbar zu halten. Alte vorbereitete V1/V2-Ereignisse erhalten keine erfundene historische Identität. Die UUID ist keine Authentifizierung und kein Geheimnis. FQDN-basierte MQTT-Topics bleiben unverändert.
 - Updates, Branch-Wechsel, Umbenennung, IP-/MAC-Wechsel, VM-/CT-ID-Wechsel, Migration, Deinstallation/Reinstallation unter Erhalt der lokalen Dateien sowie Restore derselben Installation erhalten die UUID. Bei Neuinstallation ohne erhaltene lokale Identitätsdateien wird eine neue UUID erzeugt.
 - Klonen: Clone vor dem ersten Netzbetrieb isolieren, alle bereits laufenden MQTT-Sender stoppen, kopierte Zugangsdaten/Queues und Netzwerkdaten separat prüfen. Auf dem **Klon**, nicht auf der Quelle, ausdrücklich `sudo /opt/server-tools/bootstrap/manage-server-tools.sh regenerate-device-id --apply` ausführen. Die Aktion erfordert vorhandene gültige Original-ID, sperrt Launcher und Repository und erzeugt eine neue UUID; laufende eigenständige Sender müssen kontrolliert neu gestartet werden. Automatische Klonerkennung wäre nicht zuverlässig von Restore zu unterscheiden und findet nicht statt. Zentrale Erkennung paralleler UUID-Nutzung ist eine Aufgabe des Empfängers.
-- Offline-Tests: `sudo bash tests/device-id.sh` und `bash tests/mqtt-contract.sh`. Live-Rollout, DB-/Grafana-Zuordnung und historisches Backfill anhand eindeutiger Zuordnungen bleiben getrennte Schritte.
+- Offline-Tests: `sudo bash tests/device-id.sh` und `bash tests/mqtt-contract.sh`.
 
 ## Automatischer Credential-Vorlagenabgleich
 
