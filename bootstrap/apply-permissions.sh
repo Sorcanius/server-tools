@@ -60,6 +60,7 @@ root_exec=(
     "$repo/jobs/monitoring-smart/run.sh"
     "$repo/jobs/monitoring-proxmox/run.sh"
     "$repo/jobs/monitoring-proxmox-storage/run.sh"
+    "$repo/tools/system-failed/system-failed-reset.sh"
     "$repo/tools/legacy-check/legacy-check.sh"
     "$repo/tools/legacy-check/legacy-check.py"
 )
