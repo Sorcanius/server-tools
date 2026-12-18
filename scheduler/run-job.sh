@@ -24,6 +24,7 @@ expected_duration="${11:-null}"
 if [[ "$nominal_interval_seconds" != null ]]; then
     [[ "$nominal_interval_seconds" =~ ^[1-9][0-9]{0,4}$ ]] && (( nominal_interval_seconds <= 86400 )) || { echo "invalid nominal interval" >&2; exit 2; }
 fi
+export SERVER_TOOLS_FAILED_UNITS=true
 export SERVER_TOOLS_JOB_INTERVAL_SECONDS="$nominal_interval_seconds"
 unset SERVER_TOOLS_JOB_ID SERVER_TOOLS_RUN_ID SERVER_TOOLS_SCHEDULED_AT SERVER_TOOLS_RUN_TELEMETRY
 [[ "$run_telemetry" == true || "$run_telemetry" == false ]] || exit 2
@@ -97,6 +98,7 @@ if [[ -n "$launch_token" ]]; then
         publish_run skipped 0 "" "$(date -u --iso-8601=seconds)" null configuration-changed
         exit 0
     fi
+    export SERVER_TOOLS_FAILED_UNITS=$(jq -r '.jobs["monitoring-system.failed_units"]' <<< "$current")
 fi
 exec 9>"$lockfile"
 if ! flock -n 9; then
@@ -118,7 +120,7 @@ run_command() {
     if [[ "$run_user" == root ]]; then
         /usr/bin/bash "$script"
     else
-        /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$nominal_interval_seconds" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=$run_telemetry" /usr/bin/bash "$script"
+        /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$nominal_interval_seconds" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=$run_telemetry" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" /usr/bin/bash "$script"
     fi
 }
 
@@ -131,7 +133,7 @@ if (( timeout_seconds > 0 )); then
         if [[ "$run_user" == root ]]; then
             exec /usr/bin/bash "$script"
         else
-            exec /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$interval_s" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=${SERVER_TOOLS_RUN_TELEMETRY:-false}" /usr/bin/bash "$script"
+            exec /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$interval_s" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=${SERVER_TOOLS_RUN_TELEMETRY:-false}" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" /usr/bin/bash "$script"
         fi
     ' _ "$script" "$run_user" "$nominal_interval_seconds" >> "$logfile" 2>&1
     rc=$?

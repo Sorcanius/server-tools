@@ -4,3 +4,6 @@
 base=disabled
 project-zomboid=disabled
 pv-forecast=disabled
+
+# Monitoring profile: disabled, enabled (standard), lxc, proxmox
+monitoring=disabled

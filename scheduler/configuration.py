@@ -20,6 +20,32 @@ JOBS = ROOT / 'config/jobs.conf'
 LOCAL = Path('/etc/server-tools/scheduler')
 SETTINGS = ROOT / 'config/scheduler.conf'
 
+# Declarative job-default overlays; resolution is shared by dispatch and snapshots.
+MONITORING_PROFILES = {
+    'disabled': {},
+    'enabled': {},
+    'lxc': {'monitoring-smart.enabled': 'false', 'monitoring-raid.enabled': 'false',
+            'monitoring-system.failed_units': 'false'},
+    'proxmox': {'monitoring-proxmox.enabled': 'true',
+                'monitoring-proxmox-storage.enabled': 'true'},
+}
+MONITORING_DEFAULTS = {'monitoring-proxmox.enabled': 'false',
+                       'monitoring-proxmox-storage.enabled': 'false'}
+
+
+def resolve_monitoring_profile(groups, jobs, local_overrides):
+    """Apply profile defaults, then explicit job overrides; group gating stays separate."""
+    groups, jobs = dict(groups), dict(jobs)
+    profile = groups.get('monitoring', 'disabled').lower()
+    if profile not in MONITORING_PROFILES:
+        raise cfg.ConfigError('CONFIG_INVALID_VALUE', LOCAL / 'scheduler-groups.conf', key='monitoring')
+    if 'monitoring' in groups:
+        groups['monitoring'] = 'disabled' if profile == 'disabled' else 'enabled'
+    for overlay in (MONITORING_DEFAULTS, MONITORING_PROFILES[profile], local_overrides):
+        jobs.update({k: v for k, v in overlay.items() if k in jobs})
+    return groups, jobs, profile
+
+
 def defaults(text):
     groups, overrides = {}, {}
     for number, line in enumerate(text.splitlines(), 1):
@@ -37,8 +63,11 @@ def defaults(text):
         if job + '.enabled' in overrides:
             raise cfg.ConfigError('CONFIG_DUPLICATE_KEY', JOBS, number, job)
         groups[group] = 'disabled'
+        if job == 'monitoring-system':
+            overrides[job + '.failed_units'] = 'true'
         for key, value in zip(('enabled','schedule','random_delay','timeout','user','run_telemetry','expected_duration_s'), ('true',schedule,delay,timeout,user,telemetry,expected)):
             overrides[job + '.' + key] = value
+    overrides.update({k: v for k, v in MONITORING_DEFAULTS.items() if k in overrides})
     return tuple(''.join(f'{k}={json.dumps(v)}\n' for k,v in mapping.items()) for mapping in (groups, overrides))
 
 def valid_schedule(value):
@@ -247,12 +276,12 @@ def launch_tokens(text, groups, jobs, plans):
             continue
         fields = line.split('|')
         job, group, _, _, _, _, script = fields[:7]
-        keys = ('enabled', 'schedule', 'random_delay', 'timeout', 'user', 'run_telemetry', 'expected_duration_s')
         if (groups[group].lower() not in ('true','1','yes','on','enabled')
                 or jobs[job + '.enabled'].lower() not in ('true','1','yes','on','enabled')
                 or plans[job]['source'] == 'unavailable'):
             continue
-        record = [job, group, script, {k: jobs[job + '.' + k] for k in keys}, plans[job]]
+        execution = {k: v for k, v in jobs.items() if k.startswith(job + '.')}
+        record = [job, group, script, execution, plans[job]]
         result[job] = sha256(json.dumps(record, sort_keys=True).encode('utf-8')).hexdigest()
     return result
 
@@ -289,7 +318,9 @@ def main():
                 for key, value in values.items():
                     field = key.rsplit('.',1)[-1] if name == 'jobs.local.conf' else 'enabled'
                     valid = True
-                    if field in ('enabled', 'run_telemetry'):
+                    if name == 'scheduler-groups.conf' and key == 'monitoring':
+                        valid = value.lower() in MONITORING_PROFILES
+                    elif field in ('enabled', 'run_telemetry', 'failed_units'):
                         valid = value.lower() in ('true','false','1','0','yes','no','on','off','enabled','disabled')
                     elif field == 'random_delay':
                         valid = bool(re.fullmatch(r'0|[1-9][0-9]{0,5}', value))
@@ -305,6 +336,7 @@ def main():
                         raise cfg.ConfigError('CONFIG_INVALID_VALUE', target, key=key)
                 result.append(values)
         if args.action == 'read':
+            result[0], result[1], profile = resolve_monitoring_profile(*result, local_overrides)
             intervals = {key[:-len('.schedule')]: nominal_interval_seconds(value)
                          for key, value in result[1].items() if key.endswith('.schedule')}
             for key, value in result[1].items():
@@ -322,7 +354,7 @@ def main():
                     raise cfg.ConfigError('CONFIG_INVALID_VALUE', identity_path) from None
             plans = effective_delay_plans(result[1], local_overrides, settings, identity)
             tokens = launch_tokens(jobs_text, result[0], result[1], plans)
-            print(json.dumps(dict(groups=result[0], jobs=result[1], intervals=intervals,
+            print(json.dumps(dict(groups=result[0], jobs=result[1], monitoring_profile=profile, intervals=intervals,
                                   delay_plans=plans, launch_tokens=tokens,
                                   snapshot_settings={k: settings[k] for k in ('snapshot_interval_s',
                                       'asymptotic_time_limit', 'damping_multiplier')})))

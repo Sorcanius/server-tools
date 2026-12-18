@@ -123,6 +123,8 @@ server-tools verwendet Least Privilege:
 
 Der Konfigurationsstandard für lokale Konfigurationen, Standardwerte, automatische Dateipflege, Backups, Validierung und Fehlermeldungen steht unter [docs/configuration-standard.md](docs/configuration-standard.md).
 
+Monitoring wird über `monitoring=disabled|enabled|lxc|proxmox` in der lokalen `scheduler-groups.conf` gewählt. Profildefaults und lokale Job-Overrides sind unter [docs/monitoring.md](docs/monitoring.md) beschrieben. Die bisherige separate Proxmox-Gruppe wird manuell durch `monitoring=proxmox` ersetzt.
+
 ## Scheduler-Grundsätze
 
 Cron startet nur den server-tools-Framework-Launcher. Fachliche Jobs werden nicht dauerhaft als eigene Cron-Einträge gepflegt.

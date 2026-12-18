@@ -78,6 +78,8 @@ check monitoring-cpu warning 0 '{"scope":"system","cpu_usage_percent":95,"cpu_ti
     check heartbeat heartbeat 0 '{}' '(.db | has("run_id") | not)'
 )
 check config-snapshot info 0 '{"snapshot_version":1,"snapshot_status":"complete","snapshot_hash":"example","cron_timezone":"Europe/Berlin","git_commit":"abc","snapshot_interval_s":3600,"snapshot_offset_s":120,"groups":{"base":true,"monitoring":false},"jobs":[{"job_id":"heartbeat","enabled":true,"run_telemetry":false}],"services":[],"private_extra":"not mapped"}' '.db.snapshot_version == 1 and .db.snapshot_status == "complete" and .db.cron_timezone == "Europe/Berlin" and (.db.groups | fromjson) == .details.groups and (.db.jobs | fromjson) == .details.jobs and (.db.services | fromjson) == [] and (.db | has("private_extra") | not)'
+check config-snapshot info 0 '{"monitoring_profile":"lxc","jobs":[{"job_id":"monitoring-system","failed_units_enabled":false}]}' '.details.monitoring_profile == "lxc" and (.db.jobs | fromjson)[0].failed_units_enabled == false and (.db | has("monitoring_profile") | not)'
+check monitoring-system info 0 '{"systemd_state":null,"failed_units":null,"failed_unit_names":null,"uptime_s":42}' '.db.failed_units == null and .db.failed_unit_names == null and .db.uptime_s == 42'
 check heartbeat heartbeat 0 '{"interval_seconds":600}' '.details.interval_seconds == 600 and .db.interval_s == 600'
 check heartbeat heartbeat 0 '{"interval_seconds":null}' '(.db | has("interval_s")) and .db.interval_s == null'
 check heartbeat debug 0 '{"diagnostic":"test"}' '.details.category == "debug" and .db.category == "debug" and .details.diagnostic == "test" and (.db | has("diagnostic") | not)'

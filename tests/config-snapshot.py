@@ -19,14 +19,27 @@ class SnapshotTests(unittest.TestCase):
         groups, jobs = snap.sc.defaults(text)
         group_values = snap.cfg.effective(groups, group)
         job_values = snap.cfg.effective(jobs, override)
+        group_values, job_values, profile = snap.sc.resolve_monitoring_profile(
+            group_values, job_values, snap.cfg.parse(override, '<test>', allowed=job_values))
         settings = {'automatic_delay_enabled':'true', 'asymptotic_time_limit':'7200',
                     'damping_multiplier':'3', 'snapshot_interval_s':'3600'}
         local = snap.cfg.parse(override, '<test>', allowed=job_values)
         plans = snap.sc.effective_delay_plans(job_values, local, settings, IDENTITY)
-        return text, dict(groups=group_values, jobs=job_values,
+        return text, dict(groups=group_values, jobs=job_values, monitoring_profile=profile,
                           intervals={k[:-9]:snap.sc.nominal_interval_seconds(v)
                                      for k,v in job_values.items() if k.endswith('.schedule')},
                           delay_plans=plans, snapshot_settings=settings)
+
+    def test_profiles(self):
+        for profile in ('disabled', 'enabled', 'lxc', 'proxmox'):
+            text, config = self.config(group='monitoring=' + profile)
+            data = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+            jobs = {j['job_id']:j for j in data['jobs']}
+            self.assertEqual(data['monitoring_profile'], profile)
+            self.assertEqual(jobs['monitoring-system']['failed_units_enabled'], profile in ('enabled', 'proxmox'))
+            self.assertEqual(jobs['monitoring-smart']['enabled'], profile in ('enabled', 'proxmox'))
+            self.assertEqual(jobs['monitoring-proxmox']['enabled'], profile == 'proxmox')
+            self.assertEqual(jobs['monitoring-cpu']['enabled'], profile != 'disabled')
 
     def test_complete_and_effective(self):
         text, config = self.config('heartbeat.schedule=*/5 * * * *\nmonitoring-cpu.enabled=false\n')

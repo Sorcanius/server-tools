@@ -2,6 +2,8 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+import subprocess
 
 path = Path(__file__).resolve().parents[1] / "lib/monitoring-collect.py"
 spec = importlib.util.spec_from_file_location("collect", path)
@@ -26,6 +28,26 @@ class Collect(unittest.TestCase):
         self.assertEqual(c.memory_capacity(123, 456, info),
                          (123, 456, "cgroup", "cgroup"))
         self.assertEqual(c.memory_capacity(None, None, None), (None, None, None, None))
+
+    def test_failed_units_disabled(self):
+        with patch.dict(c.os.environ, {'SERVER_TOOLS_FAILED_UNITS':'false'}), patch.object(c, 'cmd') as command:
+            data, problems, status = c.system('cgroup-v2-visible-root', {}, {})
+        command.assert_not_called()
+        self.assertIsNone(data['failed_units'])
+        self.assertIsNone(data['failed_unit_names'])
+        self.assertIsNone(data['systemd_state'])
+        self.assertIsInstance(data['uptime_s'], int)
+        self.assertFalse(any(p['metric'] == 'failed_units' for p in problems))
+        self.assertEqual(status, 'ok')
+
+    def test_failed_units_enabled(self):
+        results = [subprocess.CompletedProcess([], 1, 'degraded'),
+                   subprocess.CompletedProcess([], 0, 'test.service loaded failed failed test')]
+        with patch.dict(c.os.environ, {'SERVER_TOOLS_FAILED_UNITS':'true'}), patch.object(c, 'cmd', side_effect=results):
+            data, problems, status = c.system('cgroup-v2-visible-root', {}, {})
+        self.assertEqual(data['failed_units'], 1)
+        self.assertTrue(any(p.get('target') == 'test.service' for p in problems))
+        self.assertEqual(status, 'ok')
 
     def test_failed_units(self):
         self.assertEqual(c.failed_unit_names("example.timer not-found failed failed example\n"

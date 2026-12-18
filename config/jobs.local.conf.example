@@ -16,3 +16,7 @@
 # debian-update.random_delay=3600
 # mount-check.enabled=false
 # project-zomboid-update.schedule=55 0-14 * * *
+
+# Explicit overrides take precedence over profile defaults in active groups.
+# monitoring-smart.enabled=true
+# monitoring-system.failed_units=true

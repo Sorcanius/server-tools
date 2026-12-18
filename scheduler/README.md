@@ -12,6 +12,12 @@ Lokale Overrides: /etc/server-tools/scheduler/jobs.local.conf
 
 Alle Gruppen werden bei erstmaligem Auftreten lokal als disabled ergänzt. Dadurch aktiviert eine GitHub-Änderung keine neue Geräte-Rolle automatisch.
 
+## Monitoring-Profile (Entscheidung 2026-12-18)
+
+`monitoring=disabled|enabled|lxc|proxmox` in `scheduler-groups.conf` wählt das Profil. `enabled` ist das Standardprofil; `lxc` deaktiviert SMART, RAID und pauschale Failed Units; `proxmox` ergänzt die beiden PVE-Jobs. Die bisherige separate Proxmox-Gruppe entfällt. Bestehende Geräte müssen manuell auf `monitoring=proxmox` umgestellt werden; keine automatische Migration oder Erkennung. Die normale Dateipflege kennzeichnet den entfernten Schlüssel als DEPRECATED.
+
+Die zentrale Auflösung in `configuration.py` setzt Profildefaults vor aktiven `jobs.local.conf`-Overrides. `monitoring-system.failed_units=true|false` steuert die pauschalen systemd-Abfragen unabhängig von gezielt überwachten Diensten. Eine deaktivierte Gruppe bleibt gesperrt. Profiländerungen und der Failed-Units-Schalter gehen in die Startvalidierung und die effektiven Snapshots ein. Details und manuelle Collector-Aufrufe: [Monitoring](../docs/monitoring.md).
+
 ## Defaults
 
 - debian-update: 04:00 Uhr, Delay 0-7200 s, Gruppe base.

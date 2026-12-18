@@ -3,6 +3,10 @@ import importlib.util
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
+import io
+import json
+from contextlib import redirect_stdout, redirect_stderr
 sys.dont_write_bytecode = True
 path = Path(__file__).resolve().parents[1] / 'scheduler/configuration.py'
 spec = importlib.util.spec_from_file_location('scheduler_configuration', path)
@@ -10,6 +14,68 @@ sc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sc)
 
 class SchedulerTests(unittest.TestCase):
+    def test_monitoring_profiles(self):
+        text = (sc.ROOT / 'config/jobs.conf').read_text()
+        g, j = sc.defaults(text)
+        defaults = sc.cfg.effective(j)
+        self.assertNotIn('proxmox', sc.cfg.effective(g))
+        for profile in ('disabled', 'enabled', 'lxc', 'proxmox'):
+            groups, jobs, selected = sc.resolve_monitoring_profile(
+                sc.cfg.effective(g, 'monitoring=' + profile), defaults, {})
+            self.assertEqual(selected, profile)
+            self.assertEqual(groups['monitoring'], 'disabled' if profile == 'disabled' else 'enabled')
+            self.assertEqual(jobs['monitoring-raid.enabled'], 'false' if profile == 'lxc' else 'true')
+            self.assertEqual(jobs['monitoring-smart.enabled'], 'false' if profile == 'lxc' else 'true')
+            self.assertEqual(jobs['monitoring-proxmox.enabled'], 'true' if profile == 'proxmox' else 'false')
+            self.assertEqual(jobs['monitoring-proxmox-storage.enabled'], 'true' if profile == 'proxmox' else 'false')
+            for job in ('cpu', 'memory', 'io', 'filesystem', 'system', 'services', 'inventory'):
+                self.assertEqual(jobs['monitoring-' + job + '.enabled'], 'true')
+        for profile in ('auto', 'vm', 'garbage'):
+            with self.assertRaises(sc.cfg.ConfigError):
+                sc.resolve_monitoring_profile({'monitoring':profile}, defaults, {})
+        override = {'monitoring-smart.enabled':'true', 'monitoring-system.failed_units':'true',
+                    'monitoring-services.enabled':'false'}
+        groups, jobs, _ = sc.resolve_monitoring_profile({'monitoring':'lxc'}, defaults, override)
+        self.assertEqual(jobs['monitoring-smart.enabled'], 'true')
+        self.assertEqual(jobs['monitoring-system.failed_units'], 'true')
+        plans = {k[:-9]:{'source':'legacy'} for k in jobs if k.endswith('.schedule')}
+        tokens = sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans)
+        jobs['monitoring-system.failed_units'] = 'false'
+        changed = sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans)
+        self.assertNotEqual(tokens['monitoring-system'], changed['monitoring-system'])
+        groups, jobs, _ = sc.resolve_monitoring_profile({'monitoring':'disabled'}, defaults, override)
+        self.assertEqual(sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans), {})
+
+    def test_read_resolves_and_validates_profiles(self):
+        def read(profile, override=''):
+            def secure(file, **kwargs):
+                file = Path(file)
+                if file == sc.JOBS or file == sc.SETTINGS:
+                    return file.read_text(), None
+                if file.name == 'scheduler-groups.conf':
+                    return 'monitoring=' + profile, None
+                if file.name == 'jobs.local.conf':
+                    return override, None
+                return None, None
+            output, error = io.StringIO(), io.StringIO()
+            with patch.object(sc.cfg, 'read_secure', side_effect=secure), patch.object(sys, 'argv', ['configuration.py', 'read']), redirect_stdout(output), redirect_stderr(error):
+                rc = sc.main()
+            return rc, output.getvalue(), error.getvalue()
+        for profile in ('disabled', 'enabled', 'lxc', 'proxmox'):
+            rc, output, error = read(profile)
+            self.assertEqual(rc, 0, error)
+            data = json.loads(output)
+            self.assertEqual(data['monitoring_profile'], profile)
+            self.assertEqual('monitoring-proxmox' in data['launch_tokens'], profile == 'proxmox')
+            self.assertEqual('monitoring-smart' in data['launch_tokens'], profile in ('enabled', 'proxmox'))
+        rc, output, _ = read('lxc', 'monitoring-smart.enabled=true\nmonitoring-system.failed_units=yes')
+        self.assertEqual(rc, 0)
+        self.assertIn('monitoring-smart', json.loads(output)['launch_tokens'])
+        for profile, override in (('auto', ''), ('lxc', 'monitoring-system.failed_units=invalid')):
+            rc, _, error = read(profile, override)
+            self.assertEqual(rc, 1)
+            self.assertIn('CONFIG_INVALID_VALUE', error)
+
     def test_defaults(self):
         groups, jobs = sc.defaults('test|base|*/5 * * * *|0|60|server-tools|/opt/server-tools/test.sh')
         self.assertEqual(sc.cfg.effective(groups), {'base':'disabled'})

@@ -280,9 +280,15 @@ def failed_unit_names(text):
 
 
 def system(sc, settings, thresholds):
-    state = optional(lambda: cmd(["/usr/bin/systemctl", "is-system-running"], 2).stdout.strip())
-    failed = optional(lambda: cmd(["/usr/bin/systemctl", "list-units", "--state=failed", "--no-legend", "--plain", "--no-pager", "--full"], 3))
-    names = failed_unit_names(failed.stdout) if failed is not None and failed.returncode == 0 else None
+    value = os.environ.get("SERVER_TOOLS_FAILED_UNITS", "true").lower()
+    if value not in ("true", "false", "1", "0", "yes", "no", "on", "off", "enabled", "disabled"):
+        raise ConfigurationError("Invalid failed units setting")
+    collect_failed = value in ("true", "1", "yes", "on", "enabled")
+    state, names = None, None
+    if collect_failed:
+        state = optional(lambda: cmd(["/usr/bin/systemctl", "is-system-running"], 2).stdout.strip())
+        failed = optional(lambda: cmd(["/usr/bin/systemctl", "list-units", "--state=failed", "--no-legend", "--plain", "--no-pager", "--full"], 3))
+        names = failed_unit_names(failed.stdout) if failed is not None and failed.returncode == 0 else None
     count = len(names) if names is not None else None
     ntp = None
     if sc == "system":
@@ -300,7 +306,8 @@ def system(sc, settings, thresholds):
         problems.append(dict(metric="failed_units", severity="error", value=count))
     if data["reboot_required"]:
         problems.append(dict(metric="reboot_required", severity="warning", value=True))
-    return data, problems, "ok" if state in ("running", "degraded") and count is not None else "partial"
+    complete = (state in ("running", "degraded") and count is not None) if collect_failed else data["uptime_s"] is not None
+    return data, problems, "ok" if complete else "partial"
 
 
 def raid(sc, settings, thresholds):

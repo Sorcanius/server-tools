@@ -93,6 +93,8 @@ def snapshot_details(jobs_text, effective, service_settings, timezone, revision,
                          timeout_s=int(values[job + '.timeout']),
                          expected_duration_s=None if expected == 'null' else int(expected),
                          run_telemetry=enabled(values[job + '.run_telemetry'])))
+        if job == 'monitoring-system':
+            jobs[-1]['failed_units_enabled'] = active and enabled(values[job + '.failed_units'])
     if not jobs:
         raise ValueError('empty job definitions')
     monitor_active = any(row['job_id'] == 'monitoring-services' and row['enabled'] for row in jobs)
@@ -102,6 +104,7 @@ def snapshot_details(jobs_text, effective, service_settings, timezone, revision,
                    snapshot_interval_s=interval, snapshot_offset_s=offset,
                    groups=groups, jobs=sorted(jobs, key=lambda row: row['job_id']),
                    services=[dict(name=k, expected=v) for k, v in sorted(units.items())])
+    details['monitoring_profile'] = effective.get('monitoring_profile', 'disabled')
     details['snapshot_hash'] = sha256(canonical(details).encode('ascii')).hexdigest()
     return details
 
