@@ -143,8 +143,10 @@ class Collect(unittest.TestCase):
         self.assertEqual(c.category(problems[:2], status), "error")
         self.assertTrue(all(call.args[1] == 2 for call in command.call_args_list))
         with patch.object(c, "cmd") as command:
-            self.assertEqual(c.paths("system", {"paths": "{}"}, {}),
-                             ({"paths": []}, [], "not_configured"))
+            for value in ("{}", "[]"):
+                data, problems, status = c.paths("system", {"paths": value}, {})
+                self.assertEqual((data, problems, status), ({"paths": []}, [], "ok"))
+                self.assertEqual(c.category(problems, status), "info")
         command.assert_not_called()
 
     def test_hardware_not_configured(self):
