@@ -20,7 +20,7 @@ bool_true() {
     case "${1,,}" in 1|true|yes|on|enabled) return 0 ;; *) return 1 ;; esac
 }
 
-configuration=$(/usr/bin/python3 -I -B "$repo/scheduler/configuration.py" read) || exit 1
+configuration=$(/usr/bin/python3 -I -B -S "$repo/scheduler/configuration.py" read-cached) || exit 1
 # launch_tokens already incorporates validated group/job enablement and
 # schedulability. All fields below are validated scalar configuration values.
 job_rows=$(jq -er '

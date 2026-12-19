@@ -58,13 +58,27 @@ if (( remaining > 0 )); then sleep "$remaining"; fi
 
 exec 8<>/run/server-tools/locks/repository.lock
 flock -s 8
-p="$script"
-while [[ "$p" != / ]]; do
-    [[ ! -L "$p" && $(stat -c %u -- "$p") == 0 ]] || exit 2
-    m=$(stat -c %a -- "$p")
-    (( (8#$m & 0022) == 0 )) || exit 2
-    p=$(dirname -- "$p")
-done
+# Inspect all ancestors after waiting, under the same repository lock.
+# One stat process replaces per-component stat/stat/dirname calls.
+safe_job_path() {
+    local p=$1 metadata owner m count=0
+    local -a paths=()
+    [[ -f "$p" && ! -L "$p" ]] || return 1
+    while [[ "$p" != / ]]; do
+        [[ ! -L "$p" ]] || return 1
+        paths+=("$p")
+        p=${p%/*}
+        [[ -n "$p" ]] || p=/
+    done
+    metadata=$(stat -c '%u:%a' -- "${paths[@]}") || return 1
+    while IFS=: read -r owner m; do
+        [[ "$owner" == 0 && "$m" =~ ^[0-7]{1,4}$ ]] || return 1
+        (( (8#$m & 0022) == 0 )) || return 1
+        count=$((count+1))
+    done <<< "$metadata"
+    (( count == ${#paths[@]} ))
+}
+safe_job_path "$script" || exit 2
 # Publish bounded lifecycle events. No raw job output or credentials.
 publish_run() {
     [[ "$run_telemetry" == true ]] || return 0
@@ -91,14 +105,14 @@ publish_run() {
 }
 # Recheck effective enablement and execution settings after waiting and sync.
 if [[ -n "$launch_token" ]]; then
-    current=$(/usr/bin/python3 -I -B /opt/server-tools/scheduler/configuration.py read) || exit 2
-    current_token=$(jq -r --arg job "$job_id" '.launch_tokens[$job] // empty' <<< "$current")
+    current=$(/usr/bin/python3 -I -B -S /opt/server-tools/scheduler/configuration.py check-job "$job_id") || exit 2
+    IFS='|' read -r current_token failed_units <<< "$current" || exit 2
     if [[ "$current_token" != "$launch_token" ]]; then
         printf '%s job=%s status=skipped reason=configuration-changed\n' "$(date --iso-8601=seconds)" "$job_id" >> "$logfile"
         publish_run skipped 0 "" "$(date -u --iso-8601=seconds)" null configuration-changed
         exit 0
     fi
-    export SERVER_TOOLS_FAILED_UNITS=$(jq -r '.jobs["monitoring-system.failed_units"]' <<< "$current")
+    export SERVER_TOOLS_FAILED_UNITS="$failed_units"
 fi
 exec 9>"$lockfile"
 if ! flock -n 9; then

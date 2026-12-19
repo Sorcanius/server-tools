@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 import io
 import json
-from contextlib import redirect_stdout, redirect_stderr
+import tempfile
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 sys.dont_write_bytecode = True
 path = Path(__file__).resolve().parents[1] / 'scheduler/configuration.py'
 spec = importlib.util.spec_from_file_location('scheduler_configuration', path)
@@ -217,6 +218,136 @@ class SchedulerTests(unittest.TestCase):
         for value in ('MQTT_PASSWORD=$HOME','MQTT_PASSWORD=a b','MQTT_PASSWORD=$(id)'):
             with self.assertRaises(sc.cfg.ConfigError):
                 sc.cfg.validate_credential_syntax(value,'synthetic')
+
+
+class PlanCacheTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.cache = Path(temp.name) / 'plan.json'
+        self.files = {
+            sc.JOBS: sc.JOBS.read_text(),
+            sc.SETTINGS: sc.SETTINGS.read_text(),
+            sc.LOCAL / 'scheduler.conf': 'automatic_delay_enabled=true',
+            sc.LOCAL / 'scheduler-groups.conf': 'base=enabled\nmonitoring=lxc',
+            sc.LOCAL / 'jobs.local.conf': '',
+            sc.IDENTITY: '12345678-1234-4234-8234-123456789abc',
+            sc.ROOT / 'scheduler/configuration.py': 'resolver code',
+            sc.ROOT / 'lib/config.py': 'library code',
+        }
+        self.unsafe = set()
+        self.reads = []
+
+        def secure(file, **kwargs):
+            self.reads.append((file, kwargs))
+            if file in self.unsafe:
+                raise sc.cfg.ConfigError('CONFIG_READ_FAILED', file)
+            if file == self.cache:
+                return (file.read_text() if file.exists() else None), None
+            return self.files.get(file), None
+
+        @contextmanager
+        def stage(file, data, gid, mode):
+            self.assertEqual((gid, mode), (0, 0o600))
+            tmp = file.with_name('.staged')
+            tmp.write_text(data)
+            yield tmp
+            tmp.unlink(missing_ok=True)
+
+        for patcher in (patch.object(sc, 'PLAN_CACHE', self.cache),
+                        patch.object(sc.os, 'geteuid', return_value=0),
+                        patch.object(sc.cfg, 'read_secure', side_effect=secure),
+                        patch.object(sc.cfg, 'secure_dir'),
+                        patch.object(sc.cfg, 'staged', side_effect=stage)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_identical_cached_plan_and_secure_reads(self):
+        expected = sc.read_plan()
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(sc.read_plan(cached=True), expected)
+        self.assertTrue(self.cache.exists())
+        self.reads.clear()
+        before = self.cache.read_bytes()
+        with patch.object(sc, 'resolve_plan', side_effect=AssertionError('cache miss')), \
+                patch.object(sc, 'publish_plan_cache') as publish:
+            self.assertEqual(sc.read_plan(cached=True), expected)
+            publish.assert_not_called()
+        self.assertEqual(self.cache.read_bytes(), before)
+        for file in self.files:
+            self.assertIn(file, [p for p, _ in self.reads])
+        for file, kwargs in self.reads:
+            if file in (sc.IDENTITY, sc.LOCAL / 'scheduler.conf',
+                         sc.LOCAL / 'scheduler-groups.conf', sc.LOCAL / 'jobs.local.conf',
+                         self.cache):
+                self.assertEqual((kwargs['gid'], kwargs['mode']), (0, 0o600))
+
+    def test_changed_inputs_and_code_force_resolution(self):
+        baseline = sc.read_plan(cached=True)
+        for file, change in (
+                (sc.LOCAL / 'jobs.local.conf', 'heartbeat.timeout=30'),
+                (sc.LOCAL / 'scheduler-groups.conf', 'base=disabled\nmonitoring=enabled'),
+                (sc.LOCAL / 'scheduler.conf', 'automatic_delay_enabled=false'),
+                (sc.SETTINGS, self.files[sc.SETTINGS] + '\n# new default'),
+                (sc.JOBS, self.files[sc.JOBS] + '\n# new job definition'),
+                (sc.ROOT / 'scheduler/configuration.py', 'new resolver'),
+                (sc.ROOT / 'lib/config.py', 'new library'),
+                (sc.IDENTITY, '87654321-4321-4321-8321-cba987654321')):
+            with self.subTest(file=file):
+                old = self.files[file]
+                self.files[file] = change
+                with patch.object(sc, 'resolve_plan', wraps=sc.resolve_plan) as resolve:
+                    actual = sc.read_plan(cached=True)
+                    resolve.assert_called_once()
+                self.assertEqual(actual, sc.read_plan())
+                self.files[file] = old
+                self.assertEqual(sc.read_plan(cached=True), baseline)
+
+    def test_invalid_or_unsafe_inputs_do_not_use_cache(self):
+        expected = sc.read_plan(cached=True)
+        before = self.cache.read_bytes()
+        file = sc.LOCAL / 'jobs.local.conf'
+        self.files[file] = 'heartbeat.timeout=oops'
+        with self.assertRaises(sc.cfg.ConfigError):
+            sc.read_plan(cached=True)
+        self.assertEqual(self.cache.read_bytes(), before)
+        self.files[file] = ''
+        self.unsafe.add(file)
+        with self.assertRaises(sc.cfg.ConfigError):
+            sc.read_plan(cached=True)
+        self.unsafe.clear()
+        self.assertEqual(sc.read_plan(cached=True), expected)
+
+    def test_corrupt_missing_and_unsafe_cache(self):
+        expected = sc.read_plan(cached=True)
+        for corrupt in ('{', '[]', '{}', '{"key":null,"plan":"x","digest":"x"}'):
+            self.cache.write_text(corrupt)
+            self.assertEqual(sc.read_plan(cached=True), expected)
+            self.assertNotEqual(self.cache.read_text(), corrupt)
+        record = json.loads(self.cache.read_text())
+        record['plan'] = '{}'
+        self.cache.write_text(json.dumps(record))
+        self.assertEqual(sc.read_plan(cached=True), expected)
+        self.cache.unlink()
+        self.assertEqual(sc.read_plan(cached=True), expected)
+        before = self.cache.read_bytes()
+        self.unsafe.add(self.cache)
+        with patch.object(sc, 'resolve_plan', wraps=sc.resolve_plan) as resolve, \
+                patch.object(sc, 'publish_plan_cache') as publish:
+            self.assertEqual(sc.read_plan(cached=True), expected)
+            resolve.assert_called_once()
+            publish.assert_not_called()
+        self.assertEqual(self.cache.read_bytes(), before)
+
+    def test_check_job_projection_and_disabled_job(self):
+        plan = sc.read_plan(cached=True)
+        for job in ('heartbeat', 'monitoring-smart', 'unknown'):
+            output = io.StringIO()
+            with patch.object(sys, 'argv', ['configuration.py', 'check-job', job]), redirect_stdout(output):
+                self.assertEqual(sc.main(), 0)
+            self.assertEqual(output.getvalue().strip(),
+                             plan['launch_tokens'].get(job, '') + '|false')
+
 
 if __name__ == '__main__':
     unittest.main()

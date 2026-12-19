@@ -173,5 +173,49 @@ class FilesystemTests(unittest.TestCase):
         self.assertFalse(self.backup.exists())
 
 
+
+@unittest.skipUnless(os.geteuid() == 0, 'Root required for secure plan-cache filesystem tests')
+class PlanCacheFilesystemTests(unittest.TestCase):
+    def test_secure_cache_and_invalidation(self):
+        spec = importlib.util.spec_from_file_location('scheduler_plan', ROOT / 'scheduler/configuration.py')
+        scheduler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scheduler)
+        with tempfile.TemporaryDirectory(dir='/root') as name:
+            repo = Path(name)
+            local = repo / 'local'
+            local.mkdir(mode=0o700)
+            for relative in ('config/jobs.conf', 'config/scheduler.conf',
+                             'scheduler/configuration.py', 'lib/config.py'):
+                target = repo / relative
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes((ROOT / relative).read_bytes())
+            groups = local / 'scheduler-groups.conf'
+            groups.write_text('base=enabled\nmonitoring=lxc\n')
+            groups.chmod(0o600)
+            cache = local / 'plan.json'
+            with patch.multiple(scheduler, ROOT=repo, JOBS=repo / 'config/jobs.conf',
+                                SETTINGS=repo / 'config/scheduler.conf', LOCAL=local,
+                                PLAN_CACHE=cache, IDENTITY=local / 'device-id'):
+                original = scheduler.read_plan(cached=True)
+                self.assertEqual(cache.stat().st_uid, 0)
+                self.assertEqual(cache.stat().st_gid, 0)
+                self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
+                inode = cache.stat().st_ino
+                self.assertEqual(scheduler.read_plan(cached=True), original)
+                self.assertEqual(cache.stat().st_ino, inode)
+                groups.chmod(0o644)
+                with self.assertRaises(scheduler.cfg.ConfigError):
+                    scheduler.read_plan(cached=True)
+                groups.chmod(0o600)
+                groups.write_text('base=disabled\nmonitoring=lxc\n')
+                self.assertNotIn('heartbeat', scheduler.read_plan(cached=True)['launch_tokens'])
+                cache.unlink()
+                other = local / 'unrelated'
+                other.write_text('leave unchanged')
+                cache.symlink_to(other)
+                self.assertEqual(scheduler.read_plan(cached=True), scheduler.read_plan())
+                self.assertTrue(cache.is_symlink())
+                self.assertEqual(other.read_text(), 'leave unchanged')
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

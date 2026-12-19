@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
@@ -12,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / 'scheduler/run-scheduler.sh').read_text()
 ROWS = SCRIPT[SCRIPT.index('job_rows='):SCRIPT.index('cron_atom_match()')]
 CRON = SCRIPT[SCRIPT.index('cron_atom_match()'):SCRIPT.index('launch_job()')]
+RUNNER = (ROOT / 'scheduler/run-job.sh').read_text()
+PATH_CHECK = RUNNER[RUNNER.index('safe_job_path()'):RUNNER.index('safe_job_path "$script" || exit 2')]
 spec = importlib.util.spec_from_file_location('scheduler_configuration', ROOT / 'scheduler/configuration.py')
 sc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sc)
@@ -81,6 +84,45 @@ class DispatchTests(unittest.TestCase):
         '''
         shell(body)
 
+
+
+    def test_batched_path_inspection(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name) / 'subdir'
+            folder.mkdir()
+            script = folder / 'job.sh'
+            script.touch()
+            symlink = folder / 'alias.sh'
+            symlink.symlink_to(script)
+            ancestor = Path(name) / 'alias-dir'
+            ancestor.symlink_to(folder)
+            body = PATH_CHECK + """
+            stat() {
+                [[ $1 == -c && $2 == '%u:%a' && $3 == -- ]] || return 9
+                shift 3
+                [[ "$#" -gt 1 ]] || return 9
+                case "$MODE" in
+                    fail) return 1 ;;
+                    short) printf '0:755\\n'; return ;;
+                esac
+                for path in "$@"; do
+                    case "$MODE:$path" in
+                        owner:"$1") printf '1000:755\\n' ;;
+                        write:"$1") printf '0:775\\n' ;;
+                        *) printf '0:755\\n' ;;
+                    esac
+                done
+            }
+            MODE=good; safe_job_path "$1"
+            for bad in "$2" "$3" "$4"; do
+                if safe_job_path "$bad"; then exit 1; fi
+            done
+            for MODE in fail short owner write; do
+                if safe_job_path "$1"; then exit 1; fi
+            done
+            """
+            shell(body, str(script), str(symlink), str(ancestor / 'job.sh'),
+                  str(folder / 'missing.sh'))
 
 if __name__ == '__main__':
     unittest.main()

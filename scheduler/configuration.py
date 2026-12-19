@@ -8,6 +8,7 @@ from functools import lru_cache
 from hashlib import sha256
 from uuid import UUID, RFC_4122
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -19,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 JOBS = ROOT / 'config/jobs.conf'
 LOCAL = Path('/etc/server-tools/scheduler')
 SETTINGS = ROOT / 'config/scheduler.conf'
+PLAN_CACHE = Path('/run/server-tools/locks/scheduler-plan.json')
+IDENTITY = Path('/etc/server-tools/device-id')
 
 # Declarative job-default overlays; resolution is shared by dispatch and snapshots.
 MONITORING_PROFILES = {
@@ -86,6 +89,7 @@ def valid_schedule(value):
                     return False
     return True
 
+@lru_cache(maxsize=256)
 def nominal_interval_seconds(schedule):
     """Fixed daily-cycle interval of nominal cron slots, not execution jitter.
 
@@ -122,8 +126,8 @@ def expand_cron_field(field, lo, hi):
 
 
 def daily_slots(minute, hour):
-    return [h * 60 + m for h in expand_cron_field(hour, 0, 23)
-            for m in expand_cron_field(minute, 0, 59)]
+    minutes = expand_cron_field(minute, 0, 59)
+    return [h * 60 + m for h in expand_cron_field(hour, 0, 23) for m in minutes]
 
 
 @lru_cache(maxsize=256)
@@ -286,82 +290,178 @@ def launch_tokens(text, groups, jobs, plans):
     return result
 
 
+def sync_config():
+    jobs_text = cfg.read_secure(JOBS)[0]
+    central = defaults(jobs_text)
+    settings_target = LOCAL / 'scheduler.conf'
+    print(f'scheduler.conf: {cfg.sync(SETTINGS, settings_target, 0, 0o600)}')
+    for name, template in zip(('scheduler-groups.conf', 'jobs.local.conf'), central):
+        target = LOCAL / name
+        print(f'{name}: {cfg.sync(JOBS, target, 0, 0o600, central_text=template)}')
+
+
+def read_inputs():
+    """Read the exact inputs used by the resolver, with the original safety checks."""
+    jobs_text = cfg.read_secure(JOBS)[0]
+    settings_template = cfg.read_secure(SETTINGS)[0]
+    settings_target = LOCAL / 'scheduler.conf'
+    settings_local = cfg.read_secure(settings_target, optional=True, gid=0, mode=0o600)[0]
+    settings = cfg.effective(settings_template, settings_local or '', SETTINGS, settings_target)
+    try:
+        automatic, _, _ = delay_settings(settings)
+    except ValueError as exc:
+        raise cfg.ConfigError('CONFIG_INVALID_VALUE', settings_target, key=str(exc)) from None
+    local_texts = [cfg.read_secure(LOCAL / name, optional=True, gid=0, mode=0o600)[0]
+                   for name in ('scheduler-groups.conf', 'jobs.local.conf')]
+    identity = None
+    if automatic:
+        identity = cfg.read_secure(IDENTITY, gid=0, mode=0o600)[0].strip()
+        try:
+            device_delay_factor(identity)
+        except ValueError:
+            raise cfg.ConfigError('CONFIG_INVALID_VALUE', IDENTITY) from None
+    return (jobs_text, settings_template, settings_local, *local_texts, identity), settings
+
+
+def resolve_plan(inputs, settings):
+    jobs_text, _, _, groups_text, overrides_text, identity = inputs
+    central = defaults(jobs_text)
+    result = []
+    local_overrides = {}
+    for name, template, local in zip(('scheduler-groups.conf', 'jobs.local.conf'),
+                                     central, (groups_text, overrides_text)):
+        target = LOCAL / name
+        values = cfg.effective(template, local or '', JOBS, target)
+        if name == 'jobs.local.conf':
+            local_overrides = cfg.parse(local or '', target, allowed=values)
+        for key, value in values.items():
+            field = key.rsplit('.', 1)[-1] if name == 'jobs.local.conf' else 'enabled'
+            valid = True
+            if name == 'scheduler-groups.conf' and key == 'monitoring':
+                valid = value.lower() in MONITORING_PROFILES
+            elif field in ('enabled', 'run_telemetry', 'failed_units'):
+                valid = value.lower() in ('true','false','1','0','yes','no','on','off','enabled','disabled')
+            elif field == 'random_delay':
+                valid = bool(re.fullmatch(r'0|[1-9][0-9]{0,5}', value))
+            elif field == 'timeout':
+                valid = bool(re.fullmatch(r'0|[1-9][0-9]{0,6}', value))
+            elif field == 'expected_duration_s':
+                valid = value == 'null' or bool(re.fullmatch(r'[1-9][0-9]{0,6}', value))
+            elif field == 'user':
+                valid = bool(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', value))
+            elif field == 'schedule':
+                valid = valid_schedule(value)
+            if not valid:
+                raise cfg.ConfigError('CONFIG_INVALID_VALUE', target, key=key)
+        result.append(values)
+    result[0], result[1], profile = resolve_monitoring_profile(*result, local_overrides)
+    intervals = {key[:-len('.schedule')]: nominal_interval_seconds(value)
+                 for key, value in result[1].items() if key.endswith('.schedule')}
+    for key, value in result[1].items():
+        if key.endswith('.expected_duration_s') and value != 'null':
+            job = key[:-len('.expected_duration_s')]
+            if result[1][job + '.run_telemetry'].lower() not in ('true','1','yes','on','enabled'):
+                raise cfg.ConfigError('CONFIG_INVALID_VALUE', LOCAL / 'jobs.local.conf', key=key)
+    plans = effective_delay_plans(result[1], local_overrides, settings, identity)
+    tokens = launch_tokens(jobs_text, result[0], result[1], plans)
+    return dict(groups=result[0], jobs=result[1], monitoring_profile=profile, intervals=intervals,
+                delay_plans=plans, launch_tokens=tokens,
+                snapshot_settings={k: settings[k] for k in ('snapshot_interval_s',
+                    'asymptotic_time_limit', 'damping_multiplier')})
+
+
+def plan_key(inputs):
+    # A checkout can change the resolver without changing any configuration.
+    # Hash the actual code as well as the exact securely read configuration.
+    code = [cfg.read_secure(path)[0] for path in
+            (ROOT / 'scheduler/configuration.py', ROOT / 'lib/config.py')]
+    return sha256(json.dumps([1, inputs, code], ensure_ascii=True).encode()).hexdigest()
+
+
+def read_plan_cache(key):
+    """Return a verified cached plan and whether a replacement may be attempted."""
+    try:
+        raw, _ = cfg.read_secure(PLAN_CACHE, optional=True, gid=0, mode=0o600)
+    except cfg.ConfigError:
+        # Unsafe/unavailable state is neither trusted nor overwritten.
+        return None, False
+    if raw is not None:
+        try:
+            record = json.loads(raw)
+            if record['key'] == key:
+                payload = record['plan']
+                if sha256(payload.encode()).hexdigest() == record['digest']:
+                    plan = json.loads(payload)
+                    if isinstance(plan, dict) and set(plan) == {
+                            'groups', 'jobs', 'monitoring_profile', 'intervals',
+                            'delay_plans', 'launch_tokens', 'snapshot_settings'}:
+                        return plan, True
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            pass
+    return None, True
+
+
+def publish_plan_cache(key, plan):
+    # Concurrent successful resolutions may replace each other. Every reader
+    # still compares the content key; an older writer cannot validate newer input.
+    payload = json.dumps(plan, ensure_ascii=True, separators=(',', ':'))
+    record = json.dumps(dict(key=key, plan=payload,
+                             digest=sha256(payload.encode()).hexdigest())) + '\n'
+    if len(record.encode()) > cfg.MAX_BYTES:
+        return
+    try:
+        cfg.secure_dir(PLAN_CACHE.parent)
+        # Recheck the target before replacing. Do not repair suspicious entries.
+        cfg.read_secure(PLAN_CACHE, optional=True, gid=0, mode=0o600)
+        with cfg.staged(PLAN_CACHE, record, 0, 0o600) as temporary:
+            os.replace(temporary, PLAN_CACHE)
+    except (OSError, cfg.ConfigError):
+        # The cache is optional; a validated plan remains usable without it.
+        pass
+
+
+def read_plan(cached=False):
+    inputs, settings = read_inputs()
+    if not cached or os.geteuid() != 0:
+        return resolve_plan(inputs, settings)
+    try:
+        key = plan_key(inputs)
+    except cfg.ConfigError:
+        # Never use a cached result when its source cannot be verified.
+        return resolve_plan(inputs, settings)
+    plan, writable = read_plan_cache(key)
+    if plan is not None:
+        return plan
+    plan = resolve_plan(inputs, settings)
+    if writable:
+        publish_plan_cache(key, plan)
+    return plan
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('sync','read'))
+    parser.add_argument('action', choices=('sync', 'read', 'read-cached', 'check-job'))
+    parser.add_argument('job', nargs='?')
     args = parser.parse_args()
+    if (args.action == 'check-job') != (args.job is not None):
+        parser.error('job is required only for check-job')
     try:
-        jobs_text = cfg.read_secure(JOBS)[0]
-        central = defaults(jobs_text)
-        settings_target = LOCAL / 'scheduler.conf'
-        settings_template = cfg.read_secure(SETTINGS)[0]
         if args.action == 'sync':
-            print(f'scheduler.conf: {cfg.sync(SETTINGS, settings_target, 0, 0o600)}')
+            sync_config()
         else:
-            settings_local, _ = cfg.read_secure(settings_target, optional=True, gid=0, mode=0o600)
-            settings = cfg.effective(settings_template, settings_local or '', SETTINGS, settings_target)
-            try:
-                automatic, _, _ = delay_settings(settings)
-            except ValueError as exc:
-                raise cfg.ConfigError('CONFIG_INVALID_VALUE', settings_target, key=str(exc)) from None
-        result = []
-        local_overrides = {}
-        for name, template in zip(('scheduler-groups.conf','jobs.local.conf'), central):
-            target = LOCAL / name
-            if args.action == 'sync':
-                print(f'{name}: {cfg.sync(JOBS, target, 0, 0o600, central_text=template)}')
+            plan = read_plan(cached=args.action != 'read')
+            if args.action == 'check-job':
+                # Same token and failed-units value as the previous jq projection.
+                token = plan['launch_tokens'].get(args.job, '')
+                failed_units = plan['jobs'].get('monitoring-system.failed_units', 'null')
+                print(f'{token}|{failed_units}')
             else:
-                local, _ = cfg.read_secure(target, optional=True, gid=0, mode=0o600)
-                values = cfg.effective(template, local or '', JOBS, target)
-                if name == 'jobs.local.conf':
-                    local_overrides = cfg.parse(local or '', target, allowed=values)
-                for key, value in values.items():
-                    field = key.rsplit('.',1)[-1] if name == 'jobs.local.conf' else 'enabled'
-                    valid = True
-                    if name == 'scheduler-groups.conf' and key == 'monitoring':
-                        valid = value.lower() in MONITORING_PROFILES
-                    elif field in ('enabled', 'run_telemetry', 'failed_units'):
-                        valid = value.lower() in ('true','false','1','0','yes','no','on','off','enabled','disabled')
-                    elif field == 'random_delay':
-                        valid = bool(re.fullmatch(r'0|[1-9][0-9]{0,5}', value))
-                    elif field == 'timeout':
-                        valid = bool(re.fullmatch(r'0|[1-9][0-9]{0,6}', value))
-                    elif field == 'expected_duration_s':
-                        valid = value == 'null' or bool(re.fullmatch(r'[1-9][0-9]{0,6}', value))
-                    elif field == 'user':
-                        valid = bool(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', value))
-                    elif field == 'schedule':
-                        valid = valid_schedule(value)
-                    if not valid:
-                        raise cfg.ConfigError('CONFIG_INVALID_VALUE', target, key=key)
-                result.append(values)
-        if args.action == 'read':
-            result[0], result[1], profile = resolve_monitoring_profile(*result, local_overrides)
-            intervals = {key[:-len('.schedule')]: nominal_interval_seconds(value)
-                         for key, value in result[1].items() if key.endswith('.schedule')}
-            for key, value in result[1].items():
-                if key.endswith('.expected_duration_s') and value != 'null':
-                    job = key[:-len('.expected_duration_s')]
-                    if result[1][job + '.run_telemetry'].lower() not in ('true','1','yes','on','enabled'):
-                        raise cfg.ConfigError('CONFIG_INVALID_VALUE', LOCAL / 'jobs.local.conf', key=key)
-            identity = None
-            if automatic:
-                identity_path = Path('/etc/server-tools/device-id')
-                identity = cfg.read_secure(identity_path, gid=0, mode=0o600)[0].strip()
-                try:
-                    device_delay_factor(identity)
-                except ValueError:
-                    raise cfg.ConfigError('CONFIG_INVALID_VALUE', identity_path) from None
-            plans = effective_delay_plans(result[1], local_overrides, settings, identity)
-            tokens = launch_tokens(jobs_text, result[0], result[1], plans)
-            print(json.dumps(dict(groups=result[0], jobs=result[1], monitoring_profile=profile, intervals=intervals,
-                                  delay_plans=plans, launch_tokens=tokens,
-                                  snapshot_settings={k: settings[k] for k in ('snapshot_interval_s',
-                                      'asymptotic_time_limit', 'damping_multiplier')})))
+                print(json.dumps(plan))
     except cfg.ConfigError as exc:
         print(json.dumps(exc.details('scheduler_aborted')), file=sys.stderr)
         return 1
     return 0
+
 
 if __name__ == '__main__':
     sys.exit(main())
