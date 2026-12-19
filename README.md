@@ -68,7 +68,7 @@ Lokale Pfade:
 - /etc/server-tools/scheduler/ — lokale Gruppenfreigaben
 - /var/lib/server-tools/ — persistenter State
 - /var/log/server-tools/ — Logs
-- /run/server-tools/ — flüchtige Sperren
+- /run/server-tools/ — flüchtige Sperren und CPU-Referenzmessung
 
 Cron ruft /usr/local/sbin/server-tools-launcher minütlich als root auf. Dieser unabhängige Launcher synchronisiert den ausgewählten Branch standardmäßig alle 3600 Sekunden und startet bootstrap/dispatch.sh. Lokale Sync-Einstellungen haben Vorrang. Der Launcher aktualisiert sich nicht selbst. Unsichere oder unbekannte Checkouts werden nicht automatisch gelöscht.
 

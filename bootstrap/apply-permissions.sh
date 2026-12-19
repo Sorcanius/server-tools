@@ -141,6 +141,12 @@ for dir in     /etc/server-tools/config     /etc/server-tools/scheduler     /var
     chmod 700 "$dir"
 done
 
+# CPU reference is volatile and writable only by the monitoring account/group.
+# The dispatcher calls this script before scheduling, including after reboot.
+cpu_runtime=/run/server-tools/monitoring-cpu
+[[ ! -L "$cpu_runtime" ]] || { echo "Unsafe directory symlink: $cpu_runtime" >&2; exit 1; }
+install -d -o root -g "$account" -m 770 "$cpu_runtime"
+
 set_root_file 600 /var/log/server-tools/launcher.log
 
 
@@ -201,4 +207,5 @@ for dir in     /etc/server-tools/config     /etc/server-tools/scheduler     /var
 done
 
 
+verify_dir_mode root "$account" 770 "$cpu_runtime"
 verify_dir_mode root root 700 "$repo/.git"
