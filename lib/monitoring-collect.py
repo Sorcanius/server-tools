@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from monitoring import category, interval, violations, configured_services
+from monitoring import category, interval, violations, configured_services, configured_paths
 import config as cfg
 
 PROC = Path("/proc")
@@ -228,6 +228,50 @@ def filesystem(sc, settings, thresholds):
     return {"filesystems": rows}, problems, "partial" if partial else ("ok" if rows else "not_applicable")
 
 
+
+# Use a separate process to bound metadata lookups at unavailable network paths.
+# stat follows symlinks; no data is opened, read or modified.
+PATH_PROBE = """
+import os
+import sys
+try:
+    os.stat(sys.argv[1])
+except (FileNotFoundError, NotADirectoryError):
+    sys.exit(10)
+except OSError:
+    sys.exit(11)
+"""
+
+
+def path_status(path):
+    try:
+        result = cmd([sys.executable, "-I", "-B", "-c", PATH_PROBE, path], 2)
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "unknown"
+    return {0: "ok", 10: "missing", 11: "inaccessible"}.get(result.returncode, "unknown")
+
+
+def paths(sc, settings, thresholds):
+    try:
+        expected = configured_paths(settings["paths"])
+    except (ValueError, KeyError) as exc:
+        raise ConfigurationError("Invalid paths") from exc
+    if not expected:
+        return {"paths": []}, [], "not_configured"
+    rows, problems, partial = [], [], False
+    for target, severity in expected.items():
+        status = path_status(target)
+        exists = True if status == "ok" else False if status == "missing" else None
+        rows.append(dict(path=target, configured_severity=severity, status=status, exists=exists))
+        if status != "ok":
+            partial |= status != "missing"
+            if status != "unknown":
+                problems.append(dict(metric="path_exists", target=target, severity=severity, value=status))
+    return {"paths": rows}, problems, "partial" if partial else "ok"
+
+
 def service_severity(expected, active, sub, load):
     if load != "loaded" or active == "failed":
         return "error"
@@ -391,11 +435,11 @@ def inventory(sc, settings, thresholds):
 
 
 COLLECTORS = {"memory": memory, "io": io, "filesystem": filesystem, "services": services,
-              "system": system, "raid": raid, "smart": smart, "inventory": inventory}
+              "system": system, "raid": raid, "smart": smart, "inventory": inventory, "paths": paths}
 
 
 def settings_for(name):
-    if name not in ("services", "filesystem", "smart"):
+    if name not in ("services", "filesystem", "smart", "paths"):
         return {}
     local = LOCAL / "monitoring.conf"
     defaults, _ = cfg.read_secure(DEFAULTS)

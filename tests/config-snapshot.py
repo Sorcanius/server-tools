@@ -40,6 +40,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(jobs['monitoring-smart']['enabled'], profile in ('enabled', 'proxmox'))
             self.assertEqual(jobs['monitoring-proxmox']['enabled'], profile == 'proxmox')
             self.assertEqual(jobs['monitoring-cpu']['enabled'], profile != 'disabled')
+            self.assertEqual(jobs['monitoring-paths']['enabled'], profile != 'disabled')
 
     def test_complete_and_effective(self):
         text, config = self.config('heartbeat.schedule=*/5 * * * *\nmonitoring-cpu.enabled=false\n')
@@ -72,6 +73,22 @@ class SnapshotTests(unittest.TestCase):
                       '{"test.service":"active","test.service":"inactive"}'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 snap.snapshot_details(text, config, value, 'UTC', REVISION, IDENTITY)
+
+    def test_paths(self):
+        text, config = self.config(group='monitoring=lxc')
+        data = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+                                     '{"/example":"critical"}')
+        jobs = {j['job_id']: j for j in data['jobs']}
+        self.assertTrue(jobs['monitoring-paths']['enabled'])
+        self.assertEqual(jobs['monitoring-paths']['interval_s'], 300)
+        self.assertEqual(data['paths'], [{'path':'/example','severity':'critical'}])
+        changed = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '["/example"]')
+        self.assertNotEqual(data['snapshot_hash'], changed['snapshot_hash'])
+        with self.assertRaises(ValueError):
+            snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '{"invalid":"error"}')
+        text, config = self.config('monitoring-paths.enabled=false')
+        self.assertEqual(snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+                                              '{"invalid":"error"}')['paths'], [])
 
     def test_change_and_periodic(self):
         text, config = self.config()

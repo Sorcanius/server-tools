@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scheduler'))
 import configuration as sc
-from monitoring import configured_services
+from monitoring import configured_services, configured_paths
 cfg = sc.cfg
 
 STATE = Path('/run/server-tools/locks/config-snapshot.json')
@@ -68,7 +68,7 @@ def cron_timezone():
         return name
 
 
-def snapshot_details(jobs_text, effective, service_settings, timezone, revision, identity):
+def snapshot_details(jobs_text, effective, service_settings, timezone, revision, identity, path_settings='{}'):
     settings = effective['snapshot_settings']
     interval, offset = snapshot_timing(settings, identity)
     groups = {k: enabled(v) for k, v in effective['groups'].items()}
@@ -99,11 +99,14 @@ def snapshot_details(jobs_text, effective, service_settings, timezone, revision,
         raise ValueError('empty job definitions')
     monitor_active = any(row['job_id'] == 'monitoring-services' and row['enabled'] for row in jobs)
     units = configured_services(service_settings) if monitor_active else {}
+    paths_active = any(row['job_id'] == 'monitoring-paths' and row['enabled'] for row in jobs)
+    paths = configured_paths(path_settings) if paths_active else {}
     details = dict(snapshot_version=1, snapshot_status='complete',
                    cron_timezone=timezone, git_commit=revision,
                    snapshot_interval_s=interval, snapshot_offset_s=offset,
                    groups=groups, jobs=sorted(jobs, key=lambda row: row['job_id']),
-                   services=[dict(name=k, expected=v) for k, v in sorted(units.items())])
+                   services=[dict(name=k, expected=v) for k, v in sorted(units.items())],
+                   paths=[dict(path=k, severity=v) for k, v in sorted(paths.items())])
     details['monitoring_profile'] = effective.get('monitoring_profile', 'disabled')
     details['snapshot_hash'] = sha256(canonical(details).encode('ascii')).hexdigest()
     return details
@@ -173,15 +176,20 @@ def main():
         revision = cfg.read_secure(Path('/var/lib/server-tools/public/revision'))[0].strip()
         if not re.fullmatch(r'[0-9a-f]{40,64}', revision):
             raise ValueError('revision')
-        # Read only the service declaration, never credentials or unrelated values.
-        if 'monitoring-services' in effective['launch_tokens']:
+        # Include only explicit service/path declarations, never credentials or unrelated values.
+        active = effective['launch_tokens']
+        service_settings = path_settings = '{}'
+        if 'monitoring-services' in active or 'monitoring-paths' in active:
             default, _ = cfg.read_secure(MONITORING)
             local, _ = cfg.read_secure(LOCAL_MONITORING, optional=True,
                                        gid=grp.getgrnam('server-tools').gr_gid, mode=0o640)
-            service_settings = cfg.effective(default, local or '', MONITORING, LOCAL_MONITORING)['services']
-        else:
-            service_settings = '{}'
-        details = snapshot_details(jobs_text, effective, service_settings, cron_timezone(), revision, identity)
+            monitor_settings = cfg.effective(default, local or '', MONITORING, LOCAL_MONITORING)
+            if 'monitoring-services' in active:
+                service_settings = monitor_settings['services']
+            if 'monitoring-paths' in active:
+                path_settings = monitor_settings['paths']
+        details = snapshot_details(jobs_text, effective, service_settings, cron_timezone(),
+                                   revision, identity, path_settings)
         now = int(time.time())
         previous = read_state(STATE)
         if needs_publish(previous, details, identity, now):

@@ -15,7 +15,7 @@ Select one explicit profile in `/etc/server-tools/scheduler/scheduler-groups.con
 
 Profiles are resolved centrally in `scheduler/configuration.py` before planning, launch validation and snapshots. No automatic detection or profile migration occurs. `enabled` always means standard Linux monitoring. The independent `proxmox` group has been removed. Operators previously using `proxmox=enabled` must explicitly set `monitoring=proxmox`; the normal config reconciliation marks the removed key DEPRECATED without converting it.
 
-LXC retains CPU, memory, filesystem, network I/O, inventory, explicitly selected services, uptime and reboot-required checks. Existing collector scope detection still omits unsupported host counters and host time synchronization inside containers. Profiles do not grant host privileges or restart services.
+LXC retains CPU, memory, filesystem, network I/O, inventory, explicitly selected services and paths, uptime and reboot-required checks. Existing collector scope detection still omits unsupported host counters and host time synchronization inside containers. Profiles do not grant host privileges or restart services.
 
 Explicit assignments in `/etc/server-tools/scheduler/jobs.local.conf` override profile defaults, for example:
 
@@ -41,6 +41,7 @@ Config snapshots include `details.monitoring_profile`, effective job enablement 
 | monitoring-services | 60 |
 | monitoring-io (network, block I/O, PSI) | 60 |
 | monitoring-filesystem | 300 |
+| monitoring-paths | 300 |
 | monitoring-system | 300 |
 | monitoring-raid | 300 |
 | monitoring-smart | 1800 |
@@ -54,18 +55,43 @@ Hardware checks are conditional on supported interfaces and permissions. Proxmox
 
 Services: locally configured expected active/inactive state; active/running and active/exited satisfy active, inactive/dead satisfies inactive; unexpected inactive or failed is error, unexpected active warning. Transient states require explicit handling. Monitoring never assumes that inactive means intentionally stopped.
 
+## Expected path monitoring (decision 2026-12-19)
+
+`monitoring-paths` is part of all enabled monitoring profiles and runs every five minutes by default. It runs as `server-tools`, separately from `mount-check` and filesystem capacity monitoring. Add a single active assignment to `/etc/server-tools/jobs/monitoring.conf`:
+
+```ini
+paths='["/mnt/example","/opt/example/status.txt"]'
+```
+
+All entries in the list default to `warning`. Alternatively, select the severity per path:
+
+```ini
+paths='{"/mnt/example":"warning","/mnt/backup":"error","/mnt/data":"critical"}'
+```
+
+- **warning**: an expected path is unavailable, but operation can continue.
+- **error**: an expected function is impaired or unavailable; timely intervention is required.
+- **critical**: essential functionality or data is at immediate risk; prompt intervention is required.
+
+The default `{}` selects no paths. Up to 32 explicit absolute paths (maximum 1024 UTF-8 bytes each, no control characters or duplicate entries) are supported. Invalid settings are configuration errors. To disable the job independently, set `monitoring-paths.enabled=false` in `/etc/server-tools/scheduler/jobs.local.conf`.
+
+The read-only metadata lookup follows symlinks. Existing directories and files are accepted; it does not verify object type, mount identity, source, contents or read/write access. A directory may still exist after the loss of its underlying mount, including bind mounts passed to an LXC; use a path inside the expected data, if available, to detect that distinction. No directories or files are created; no mounts or services are repaired. Each lookup has a two-second subprocess timeout; the scheduler default timeout is 90 seconds for the complete job. As with other filesystem checks, an uninterruptible kernel operation can outlast a process timeout.
+
+Each observation includes a row per configured path in `details.paths` (also serialized in `db.paths`): `path`, `configured_severity`, `status` and `exists` (true, false or null). Status is `ok`, `missing`, `inaccessible`, `timeout` or `unknown` (probe execution failed unexpectedly). Missing, inaccessible and timed-out paths add a `path_exists` violation with the individually configured severity and the status as value. Unknown probe results are not assumed to be missing; failed or indeterminate lookups lead to a partial collection. Healthy paths are included on every run, even when other paths are unavailable. The highest configured violation determines the observation category; a fully healthy observation is `info`. The configuration snapshot includes the active declarations with path and severity, not file content.
+
 ## CPU collector
 
 The collector reads aggregate /proc/stat for non-container systems, or the visible cgroup-v2 root in supported containers. Container measurement is explicitly scoped; do not assume host-wide proc load, iowait or steal values are valid in a container. Verify scope during integration. Unsupported or ambiguous scopes remain unknown. A short in-run sample provides local CPU utilization; cumulative counters are included in the output. No persistent samples. Current configured instantaneous CPU, normalized 5-minute load, iowait and steal thresholds remain in use where applicable. Effective thresholds in details only. Local warning/error severity does not imply a failed collector process.
 
 ## Standard collectors
 
-The eight additional standard jobs use `lib/monitoring-collect.py` and the shared output runner. Enable the monitoring group locally; per-job overrides remain available. For controlled testing disable the group before sync, then enable after offline checks.
+The additional standard jobs use `lib/monitoring-collect.py` and the shared output runner. Enable the monitoring group locally; per-job overrides remain available. For controlled testing disable the group before sync, then enable after offline checks.
 
 The dispatcher reconciles `/etc/server-tools/jobs/monitoring.conf` (root:server-tools 0640). Example active overrides (JSON as a literal single-quoted string):
 
 ```ini
 services='{"cron.service":"active"}'
+paths='{"/mnt/example":"warning"}'
 smart_devices='[]'
 filesystem_types='["ext4","xfs","btrfs","zfs"]'
 ```

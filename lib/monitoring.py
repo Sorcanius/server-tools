@@ -52,3 +52,27 @@ def configured_services(value):
     ):
         raise ValueError("Invalid services")
     return units
+
+
+def configured_paths(value):
+    """Validate expected absolute paths and their locally selected severity."""
+    def unique_pairs(pairs):
+        result = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError("Duplicate path")
+            result[key] = item
+        return result
+
+    paths = json.loads(value, object_pairs_hook=unique_pairs)
+    if isinstance(paths, list):
+        if not all(isinstance(p, str) for p in paths) or len(set(paths)) != len(paths):
+            raise ValueError("Invalid paths")
+        paths = dict.fromkeys(paths, "warning")
+    if not isinstance(paths, dict) or len(paths) > 32 or any(
+        not p.startswith("/") or len(p.encode("utf-8")) > 1024
+        or any(ord(c) < 32 or ord(c) == 127 for c in p)
+        or severity not in LEVELS for p, severity in paths.items()
+    ):
+        raise ValueError("Invalid paths")
+    return paths

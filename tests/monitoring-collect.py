@@ -4,6 +4,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 import subprocess
+import tempfile
 
 path = Path(__file__).resolve().parents[1] / "lib/monitoring-collect.py"
 spec = importlib.util.spec_from_file_location("collect", path)
@@ -82,8 +83,69 @@ class Collect(unittest.TestCase):
     def test_defaults(self):
         d = c.cfg.effective(c.DEFAULTS.read_text())
         self.assertEqual(c.json.loads(d["services"]), {})
+        self.assertEqual(c.json.loads(d["paths"]), {})
         self.assertEqual(c.json.loads(d["smart_devices"]), [])
         self.assertIn("ext4", c.json.loads(d["filesystem_types"]))
+
+    def test_paths_configuration(self):
+        self.assertEqual(c.configured_paths('["/a","/b"]'), {"/a": "warning", "/b": "warning"})
+        self.assertEqual(c.configured_paths('{"/a":"critical","/b":"error"}'),
+                         {"/a": "critical", "/b": "error"})
+        for value in ('null', 'true', '["relative"]', '["/x","/x"]', '[1]',
+                      '{"/x":"warning","/x":"error"}', '{"/x":"info"}',
+                      '{"/x":null}', '{"": "error"}', 'not json',
+                      c.json.dumps(["/a\n"]), c.json.dumps(["/" + "x" * 1024]),
+                      c.json.dumps(["/" + str(i) for i in range(33)])):
+            with self.subTest(value=value), self.assertRaises((ValueError, c.ConfigurationError)):
+                c.paths("system", {"paths": value}, {})
+
+    def test_paths_exist_and_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder, file, absent = root / "directory", root / "file with spaces", root / "missing"
+            folder.mkdir()
+            file.touch()
+            settings = {"paths": c.json.dumps({str(folder): "warning", str(file): "error",
+                                                str(absent): "critical"})}
+            data, problems, status = c.paths("cgroup-v2-visible-root", settings, {})
+            self.assertEqual(status, "ok")
+            self.assertEqual([r["exists"] for r in data["paths"]], [True, True, False])
+            self.assertEqual(problems, [dict(metric="path_exists", target=str(absent),
+                                             severity="critical", value="missing")])
+            self.assertEqual(c.category(problems, status), "critical")
+            self.assertFalse(absent.exists())
+            absent.mkdir()
+            data, problems, status = c.paths("system", settings, {})
+            self.assertEqual([r["status"] for r in data["paths"]], ["ok"] * 3)
+            self.assertEqual(c.category(problems, status), "info")
+            link = root / "link"
+            link.symlink_to(folder)
+            self.assertEqual(c.path_status(str(link)), "ok")
+            link.unlink()
+            link.symlink_to(root / "absent")
+            self.assertEqual(c.path_status(str(link)), "missing")
+            self.assertEqual(c.path_status(str(file / "child")), "missing")
+
+    def test_paths_failure_and_severity(self):
+        settings = {"paths": '{"/warn":"warning","/err":"error","/crit":"critical","/healthy":"warning","/unknown":"error"}'}
+        responses = [subprocess.CompletedProcess([], 10), subprocess.CompletedProcess([], 11),
+                     subprocess.TimeoutExpired([], 2), subprocess.CompletedProcess([], 0),
+                     subprocess.CompletedProcess([], 1)]
+        with patch.object(c, "cmd", side_effect=responses) as command:
+            data, problems, status = c.paths("system", settings, {})
+        self.assertEqual(status, "partial")
+        self.assertEqual([r["status"] for r in data["paths"]],
+                         ["missing", "inaccessible", "timeout", "ok", "unknown"])
+        self.assertEqual([r["exists"] for r in data["paths"]], [False, None, None, True, None])
+        self.assertEqual([p["severity"] for p in problems], ["warning", "error", "critical"])
+        self.assertEqual(c.category(problems, status), "critical")
+        self.assertEqual(c.category(problems[:1], status), "warning")
+        self.assertEqual(c.category(problems[:2], status), "error")
+        self.assertTrue(all(call.args[1] == 2 for call in command.call_args_list))
+        with patch.object(c, "cmd") as command:
+            self.assertEqual(c.paths("system", {"paths": "{}"}, {}),
+                             ({"paths": []}, [], "not_configured"))
+        command.assert_not_called()
 
     def test_hardware_not_configured(self):
         self.assertEqual(c.smart("system", {"smart_devices":"[]"}, {})[2], "not_configured")
