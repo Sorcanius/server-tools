@@ -73,7 +73,7 @@ paths='{"/mnt/example":"warning","/mnt/backup":"error","/mnt/data":"critical"}'
 - **error**: an expected function is impaired or unavailable; timely intervention is required.
 - **critical**: essential functionality or data is at immediate risk; prompt intervention is required.
 
-The default `{}` selects no paths. Up to 32 explicit absolute paths (maximum 1024 UTF-8 bytes each, no control characters or duplicate entries) are supported. Invalid settings are configuration errors. To disable the job independently, set `monitoring-paths.enabled=false` in `/etc/server-tools/scheduler/jobs.local.conf`.
+The default `{}` selects no paths. Since the decision of 2026-12-19, an enabled job with no configured paths still runs and publishes a healthy observation (`collection_status=ok`, `category=info`, empty paths and violations). Up to 32 explicit absolute paths (maximum 1024 UTF-8 bytes each, no control characters or duplicate entries) are supported. Invalid settings are configuration errors. To disable the job independently, set `monitoring-paths.enabled=false` in `/etc/server-tools/scheduler/jobs.local.conf`.
 
 The read-only metadata lookup follows symlinks. Existing directories and files are accepted; it does not verify object type, mount identity, source, contents or read/write access. A directory may still exist after the loss of its underlying mount, including bind mounts passed to an LXC; use a path inside the expected data, if available, to detect that distinction. No directories or files are created; no mounts or services are repaired. Each lookup has a two-second subprocess timeout; the scheduler default timeout is 90 seconds for the complete job. As with other filesystem checks, an uninterruptible kernel operation can outlast a process timeout.
 
