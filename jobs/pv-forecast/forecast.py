@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import stat
 import time
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -155,8 +156,11 @@ def sync():
         shared.secure_dir(directory.parent)
         directory.mkdir(mode=0o750, exist_ok=True)
         shared.secure_dir(directory)
-        os.chown(directory, 0, gid)
-        os.chmod(directory, 0o750)
+        metadata = directory.lstat()
+        if metadata.st_gid != gid:
+            os.chown(directory, 0, gid)
+        if stat.S_IMODE(metadata.st_mode) != 0o750:
+            os.chmod(directory, 0o750)
     return shared.sync(DEFAULTS, LOCAL, gid)
 
 

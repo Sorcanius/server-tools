@@ -26,12 +26,15 @@ die(){ echo "server-tools: $*" >&2; exit 1; }
 [[ $EUID == 0 ]] || die "Root required"
 
 safe_path(){
- local p=$1 m
+ local p=$1 owner m metadata
  while [[ "$p" != / ]]; do
-  [[ -e "$p" && ! -L "$p" && $(stat -c %u -- "$p") == 0 ]] || die "Unsafe owner or path: $p"
-  m=$(stat -c %a -- "$p")
+  [[ -e "$p" && ! -L "$p" ]] || die "Unsafe owner or path: $p"
+  metadata=$(stat -c '%u:%a' -- "$p") || die "Cannot inspect $p"
+  IFS=: read -r owner m <<< "$metadata"
+  [[ "$owner" == 0 ]] || die "Unsafe owner or path: $p"
   (( (8#$m & 0022) == 0 )) || die "Non-root writable path: $p"
-  p=$(dirname -- "$p")
+  p=${p%/*}
+  [[ -n "$p" ]] || p=/
  done
 }
 safe_tree(){
@@ -79,6 +82,10 @@ esac
 exec 8<>"$runtime/locks/repository.lock"
 # Never source a reporter from a partially updated or unsafe checkout.
 report_framework(){
+ # The root-owned bootstrap state was inspected above. In the common
+ # no-incident case there is no recovery message or reporter to load.
+ if [[ ${1:-} == framework_recovery && ${2:-} =~ ^[a-z][a-z-]*$ &&
+       ! -e "$state/framework-events/$2.active" ]]; then return 0; fi
  [[ -f "$target/lib/framework-events.sh" && ! -e "$state/checkout-incomplete" ]] || return 0
  if flock -n -s 8; then
   (
@@ -235,8 +242,10 @@ fi
 safe_tree "$target"
 [[ "$(git -C "$target" remote get-url origin)" == "$repo" ]] || die "CHECKOUT_INVALID: Unexpected remote"
 [[ -f "$target/bootstrap/dispatch.sh" && -f "$target/bootstrap/apply-permissions.sh" ]] || die "CHECKOUT_INVALID: Dispatcher unavailable"
-chown root:root "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
-chmod 755 "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"
+for entry in "$target/bootstrap/dispatch.sh" "$target/bootstrap/apply-permissions.sh"; do
+ [[ $(stat -c '%u:%g' -- "$entry") == 0:0 ]] || chown root:root "$entry"
+ [[ $(stat -c '%a' -- "$entry") == 755 ]] || chmod 755 "$entry"
+done
 flock -n -s 8 || exit 0
 if [[ $(git -C "$target" symbolic-ref --quiet --short HEAD) != "$branch" ]]; then
  flock -u 8

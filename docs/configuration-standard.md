@@ -10,6 +10,8 @@ Dieser Standard beschreibt die gemeinsame Konfigurationsbibliothek und die Anfor
 - Zugangsdaten sind ausschließlich lokal zu speichern; es gibt keine echten geheimen Standardwerte im Repo. Neue Scheduler-Gruppen sind ohne explizites lokales Opt-in deaktiviert. Bootstrap-Authentifizierung und Schlüsselmaterial behalten ihre besonderen Sicherheitsanforderungen.
 - Eine gemeinsame Synchronisierungsroutine soll die Dateipflege für alle verwalteten Konfigurationen übernehmen. Fachliche Validierung und Verwendung bleiben Aufgabe der jeweiligen Komponente.
 
+Der Dispatcher führt seit 2026-12-19 die vollständige Dateipflege bei geänderten verwalteten Dateien, Checkout-Wechsel, fehlendem Zustand, vorherigem Fehlschlag oder spätestens nach einer Stunde aus. Die unmittelbar wirksamen Einstellungen werden weiterhin bei der Nutzung gelesen und validiert. Eine erkannte Änderung der relevanten Dateimetadaten löst den Abgleich beim nächsten Dispatch aus.
+
 ## 1. Standardwerte auskommentiert hinterlegen
 
 Bei der erstmaligen Erstellung einer lokalen Datei werden sämtliche aktuell im Repo definierten Parameter mit ihren zum Erstellungszeitpunkt gültigen Standardwerten auskommentiert eingetragen. Fehlt die Datei oder wurde sie gelöscht, wird sie beim nächsten Konfigurationsabgleich aus der dann aktuellen zentralen Vorlage neu erstellt. Ein altes Backup ist dabei keine Standardwertquelle.

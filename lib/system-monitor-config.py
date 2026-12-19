@@ -123,8 +123,11 @@ def sync():
     secure_dir(LOCAL.parent.parent)
     LOCAL.parent.mkdir(mode=0o750, exist_ok=True)
     secure_dir(LOCAL.parent)
-    os.chown(LOCAL.parent, 0, gid)
-    os.chmod(LOCAL.parent, 0o750)
+    directory = LOCAL.parent.lstat()
+    if directory.st_gid != gid:
+        os.chown(LOCAL.parent, 0, gid)
+    if stat.S_IMODE(directory.st_mode) != 0o750:
+        os.chmod(LOCAL.parent, 0o750)
     defaults, _ = read_secure(DEFAULTS)
     old, before = read_secure(LOCAL) if os.path.lexists(LOCAL) else (None, None)
     new = reconcile(defaults, old)

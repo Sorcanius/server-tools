@@ -116,10 +116,11 @@ def bucket(now, interval, offset):
     return (now - offset) // interval
 
 
-def needs_publish(previous, details, identity, now):
-    current = bucket(now, details['snapshot_interval_s'], details['snapshot_offset_s'])
+def needs_publish(previous, interval, offset, identity, now):
+    current = bucket(now, interval, offset)
     return (previous.get('device_id') != identity or
-            previous.get('snapshot_hash') != details['snapshot_hash'] or
+            previous.get('interval') != interval or
+            previous.get('offset') != offset or
             previous.get('bucket') != current)
 
 
@@ -137,6 +138,7 @@ def read_state(path):
 def write_state(path, details, identity, now):
     cfg.secure_dir(path.parent)
     record = dict(device_id=identity, snapshot_hash=details['snapshot_hash'],
+                  interval=details['snapshot_interval_s'], offset=details['snapshot_offset_s'],
                   bucket=bucket(now, details['snapshot_interval_s'], details['snapshot_offset_s']))
     fd, name = tempfile.mkstemp(prefix='.snapshot-', dir=path.parent)
     try:
@@ -171,8 +173,13 @@ def main():
         return 1
     try:
         effective = json.load(sys.stdin)
-        jobs_text, _ = cfg.read_secure(sc.JOBS)
         identity = cfg.read_secure(Path('/etc/server-tools/device-id'), gid=0, mode=0o600)[0].strip()
+        interval, offset = snapshot_timing(effective['snapshot_settings'], identity)
+        now = int(time.time())
+        previous = read_state(STATE)
+        if not needs_publish(previous, interval, offset, identity, now):
+            return 0
+        jobs_text, _ = cfg.read_secure(sc.JOBS)
         revision = cfg.read_secure(Path('/var/lib/server-tools/public/revision'))[0].strip()
         if not re.fullmatch(r'[0-9a-f]{40,64}', revision):
             raise ValueError('revision')
@@ -190,15 +197,12 @@ def main():
                 path_settings = monitor_settings['paths']
         details = snapshot_details(jobs_text, effective, service_settings, cron_timezone(),
                                    revision, identity, path_settings)
-        now = int(time.time())
-        previous = read_state(STATE)
-        if needs_publish(previous, details, identity, now):
-            rc = publish(details)
-            if rc == 2:  # output_ready: intentionally disabled
-                return 0
-            if rc:
-                return 1
-            write_state(STATE, details, identity, now)
+        rc = publish(details)
+        if rc == 2:  # output_ready: intentionally disabled
+            return 0
+        if rc:
+            return 1
+        write_state(STATE, details, identity, now)
     except (cfg.ConfigError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
         # Do not log raw configuration strings or exception payloads.
         print('server-tools: CONFIG_SNAPSHOT_INVALID', file=sys.stderr)

@@ -21,14 +21,21 @@ bool_true() {
 }
 
 configuration=$(/usr/bin/python3 -I -B "$repo/scheduler/configuration.py" read) || exit 1
-group_enabled() {
-    local value
-    value=$(jq -er --arg key "$1" '.groups[$key] // empty' <<< "$configuration") || return 1
-    bool_true "$value"
-}
-override_value() {
-    jq -er --arg key "$1.$2" '.jobs[$key] // empty' <<< "$configuration"
-}
+# launch_tokens already incorporates validated group/job enablement and
+# schedulability. All fields below are validated scalar configuration values.
+job_rows=$(jq -er '
+    . as $c | [.launch_tokens | to_entries[] | .key as $j |
+        [$j, ($c.jobs[$j + ".schedule"] | gsub("\\s+"; " ")), $c.jobs[$j + ".random_delay"],
+         $c.jobs[$j + ".timeout"], $c.jobs[$j + ".user"], .value,
+         $c.jobs[$j + ".run_telemetry"], $c.jobs[$j + ".expected_duration_s"],
+         $c.delay_plans[$j].source, ($c.intervals[$j] // "null"),
+         ($c.delay_plans[$j].offset_s // 0)] | map(tostring) | join("|")]
+    | join("\n")' <<< "$configuration") || exit 1
+declare -A job_config=()
+while IFS='|' read -r job rest; do
+    [[ -n "$job" ]] || continue
+    job_config[$job]=$rest
+done <<< "$job_rows"
 
 cron_atom_match() {
     local value=$1 atom=$2 min=$3 max=$4 base step lo hi
@@ -72,11 +79,12 @@ cron_matches() {
     local f1 f2 f3 f4 f5 extra
     read -r f1 f2 f3 f4 f5 extra <<< "$schedule"
     [[ -n "$f1" && -n "$f2" && -n "$f3" && -n "$f4" && -n "$f5" && -z "${extra:-}" ]] || return 1
-    minute=$(date -d "@$epoch" +%M); minute=$((10#$minute))
-    hour=$(date -d "@$epoch" +%H); hour=$((10#$hour))
-    dom=$(date -d "@$epoch" +%d); dom=$((10#$dom))
-    month=$(date -d "@$epoch" +%m); month=$((10#$month))
-    dow=$(date -d "@$epoch" +%w); dow=$((10#$dow))
+    # Bash's local-time conversion avoids five external date calls per slot.
+    local calendar
+    printf -v calendar '%(%M %H %d %m %w)T' "$epoch"
+    read -r minute hour dom month dow <<< "$calendar"
+    minute=$((10#$minute)); hour=$((10#$hour)); dom=$((10#$dom))
+    month=$((10#$month)); dow=$((10#$dow))
     cron_field_match "$minute" "$f1" 0 59 || return 1
     cron_field_match "$hour" "$f2" 0 23 || return 1
     cron_field_match "$month" "$f4" 1 12 || return 1
@@ -111,32 +119,23 @@ last=$(cat "$last_file" 2>/dev/null || echo $((now_min-60)))
 while IFS='|' read -r job group schedule delay timeout_s run_user script service telemetry expected; do
     [[ -n "$job" && "${job:0:1}" != "#" ]] || continue
     [[ "$job" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || continue
-    group_enabled "$group" || continue
-
-    ov=$(override_value "$job" enabled 2>/dev/null || true)
-    [[ -z "$ov" ]] || bool_true "$ov" || continue
-    ov=$(override_value "$job" schedule 2>/dev/null || true); [[ -z "$ov" ]] || schedule=$ov
-    ov=$(override_value "$job" random_delay 2>/dev/null || true); [[ -z "$ov" ]] || delay=$ov
-    ov=$(override_value "$job" timeout 2>/dev/null || true); [[ -z "$ov" ]] || timeout_s=$ov
-    ov=$(override_value "$job" user 2>/dev/null || true); [[ -z "$ov" ]] || run_user=$ov
+    [[ -n ${job_config[$job]:-} ]] || continue
+    IFS='|' read -r schedule delay timeout_s run_user token telemetry expected source interval_s offset <<< "${job_config[$job]}"
+    if bool_true "$telemetry"; then telemetry=true; else telemetry=false; fi
 
     [[ "$delay" =~ ^(0|[1-9][0-9]{0,5})$ && "$timeout_s" =~ ^(0|[1-9][0-9]{0,6})$ ]] || continue
     [[ "$script" == /opt/server-tools/* && -f "$script" && ! -L "$script" && $(realpath -e -- "$script") == "$script" ]] || continue
     id "$run_user" >/dev/null 2>&1 || continue
 
     job_state="$state_dir/jobs/$job"
-    install -d -o root -g root -m 755 "$job_state"
+    if [[ ! -d "$job_state" || $(stat -c '%u:%g:%a' -- "$job_state") != 0:0:755 ]]; then
+        install -d -o root -g root -m 755 "$job_state"
+    fi
     pending="$job_state/pending"
     last_slot=$(cat "$job_state/last-scheduled" 2>/dev/null || echo 0)
     [[ "$last_slot" =~ ^[0-9]{1,12}$ ]] || last_slot=0
 
-    token=$(jq -er --arg job "$job" '.launch_tokens[$job] // empty' <<< "$configuration") || continue
-    if bool_true "$(override_value "$job" run_telemetry)"; then telemetry=true; else telemetry=false; fi
-    expected=$(override_value "$job" expected_duration_s)
-    source=$(jq -er --arg job "$job" '.delay_plans[$job].source' <<< "$configuration") || continue
-    interval_s=$(jq -r --arg job "$job" '.intervals[$job] // "null"' <<< "$configuration")
     if [[ "$source" == auto ]]; then
-        offset=$(jq -er --arg job "$job" '.delay_plans[$job].offset_s' <<< "$configuration") || continue
         shift_s=$((offset / 60 * 60))
         slot=$((now_min-shift_s))
         lower=$((last-shift_s))
@@ -184,7 +183,6 @@ while IFS='|' read -r job group schedule delay timeout_s run_user script service
     if [[ -r "$pending" ]]; then
         read -r pending_slot due < "$pending" || true
         if [[ "$pending_slot" =~ ^[0-9]+$ && "$due" =~ ^[0-9]+$ ]] && (( pending_slot > last_slot && now >= due )); then
-            interval_s=$(jq -r --arg job "$job" '.intervals[$job] // "null"' <<< "$configuration")
             if launch_job "$job" "$script" "$run_user" "$timeout_s" "$pending_slot" "$interval_s" "$due" "$token" "$telemetry" "$expected"; then
                 printf '%s\n' "$pending_slot" > "$job_state/last-scheduled"
                 printf '%s\n' "$now" > "$job_state/last-launch"

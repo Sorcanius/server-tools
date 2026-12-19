@@ -20,6 +20,8 @@ jobs:
           python3 -B tests/launcher-branch.py
           python3 -B tests/scheduler-config.py
           python3 -B tests/config-snapshot.py
+          python3 -B tests/bootstrap-maintenance.py
+          python3 -B tests/scheduler-dispatch.py
       - name: Legacy inventory
         run: python3 -B tests/legacy-check.py
       - name: PV forecast

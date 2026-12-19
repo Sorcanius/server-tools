@@ -2,6 +2,7 @@
 import importlib.util
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,25 +91,70 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
                                               '{"invalid":"error"}')['paths'], [])
 
-    def test_change_and_periodic(self):
+    def test_due_and_periodic(self):
         text, config = self.config()
         data = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
         interval, offset = data['snapshot_interval_s'], data['snapshot_offset_s']
         self.assertEqual(offset, snap.sc.automatic_offset_seconds(1028, snap.sc.device_delay_factor(IDENTITY)))
         now = 100 * interval + offset
-        self.assertTrue(snap.needs_publish({}, data, IDENTITY, now))
-        previous = dict(device_id=IDENTITY, snapshot_hash=data['snapshot_hash'], bucket=100)
-        self.assertFalse(snap.needs_publish(previous, data, IDENTITY, now + interval - 1))
-        self.assertTrue(snap.needs_publish(previous, data, IDENTITY, now + interval))
-        self.assertTrue(snap.needs_publish(previous, data, IDENTITY, now - interval))
-        changed = snap.snapshot_details(text, config, '{"test.service":"active"}', 'UTC', REVISION, IDENTITY)
-        self.assertTrue(snap.needs_publish(previous, changed, IDENTITY, now))
-        changed = snap.snapshot_details(text, config, '{}', 'UTC', 'b'*40, IDENTITY)
-        self.assertTrue(snap.needs_publish(previous, changed, IDENTITY, now))
+        previous = dict(device_id=IDENTITY, snapshot_hash=data['snapshot_hash'],
+                        interval=interval, offset=offset, bucket=100)
+        self.assertTrue(snap.needs_publish({}, interval, offset, IDENTITY, now))
+        self.assertFalse(snap.needs_publish(previous, interval, offset, IDENTITY, now + interval - 1))
+        self.assertTrue(snap.needs_publish(previous, interval, offset, IDENTITY, now + interval))
+        self.assertTrue(snap.needs_publish(previous, interval, offset, IDENTITY, now - interval))
+        self.assertTrue(snap.needs_publish(previous, interval, offset + 1, IDENTITY, now + 1))
+        self.assertTrue(snap.needs_publish(previous, interval * 2, offset, IDENTITY, now))
+        self.assertTrue(snap.needs_publish(previous, interval, offset, 'different', now))
+        legacy = dict(device_id=IDENTITY, snapshot_hash=data['snapshot_hash'], bucket=100)
+        self.assertTrue(snap.needs_publish(legacy, interval, offset, IDENTITY, now))
         for value in ('0','59','604801','invalid'):
             config['snapshot_settings']['snapshot_interval_s'] = value
             with self.assertRaises(ValueError):
                 snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+
+    def test_not_due_skips_construction(self):
+        _, config = self.config()
+        interval, offset = snap.snapshot_timing(config['snapshot_settings'], IDENTITY)
+        now = 100 * interval + offset
+        previous = dict(device_id=IDENTITY, interval=interval, offset=offset, bucket=100)
+        with patch.object(snap.os, 'geteuid', return_value=0), \
+                patch.object(snap.json, 'load', return_value=config), \
+                patch.object(snap.time, 'time', return_value=now), \
+                patch.object(snap.cfg, 'read_secure', return_value=(IDENTITY, None)) as read, \
+                patch.object(snap, 'read_state', return_value=previous), \
+                patch.object(snap, 'snapshot_details') as build, \
+                patch.object(snap, 'publish') as publish, \
+                patch.object(snap, 'write_state') as save:
+            self.assertEqual(snap.main(), 0)
+            read.assert_called_once()  # identity only; no jobs, services, revision or paths
+            build.assert_not_called()
+            publish.assert_not_called()
+            save.assert_not_called()
+
+    def test_due_ack_and_retry(self):
+        jobs, config = self.config()
+        config['launch_tokens'] = {}
+        def read(path, **kwargs):
+            if path == snap.sc.JOBS:
+                return jobs, None
+            if path.name == 'device-id':
+                return IDENTITY, None
+            if path.name == 'revision':
+                return REVISION, None
+            self.fail(f'unexpected read: {path}')
+        for rc, expected in ((0, 0), (1, 1), (2, 0)):
+            with self.subTest(rc=rc), \
+                    patch.object(snap.os, 'geteuid', return_value=0), \
+                    patch.object(snap.json, 'load', return_value=config), \
+                    patch.object(snap.cfg, 'read_secure', side_effect=read), \
+                    patch.object(snap, 'cron_timezone', return_value='UTC'), \
+                    patch.object(snap, 'read_state', return_value={}), \
+                    patch.object(snap, 'publish', return_value=rc) as publish, \
+                    patch.object(snap, 'write_state') as save:
+                self.assertEqual(snap.main(), expected)
+                publish.assert_called_once()
+                self.assertEqual(save.call_count, int(rc == 0))
 
 if __name__ == '__main__':
     unittest.main()
