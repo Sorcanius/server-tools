@@ -259,7 +259,7 @@ def paths(sc, settings, thresholds):
     except (ValueError, KeyError) as exc:
         raise ConfigurationError("Invalid paths") from exc
     if not expected:
-        return {"paths": []}, [], "not_configured"
+        return {"paths": []}, [], "ok"
     rows, problems, partial = [], [], False
     for target, severity in expected.items():
         status = path_status(target)
