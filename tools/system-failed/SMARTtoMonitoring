@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+devices=$(lsblk -dn -o PATH,TYPE | awk '$2=="disk" && $1 !~ /^\/dev\/(rbd|loop|zram|ram|nbd)/ {print $1}' | sort -u | jq -R . | jq -sc .) && sed -i "s|^[#[:space:]]*smart_devices=.*|smart_devices='$devices'|" /etc/server-tools/jobs/monitoring.conf && grep '^smart_devices=' /etc/server-tools/jobs/monitoring.conf
+cat /etc/server-tools/jobs/monitoring.conf
+/opt/server-tools/jobs/monitoring-smart/run.sh
