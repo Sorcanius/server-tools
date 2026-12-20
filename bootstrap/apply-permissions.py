@@ -25,6 +25,7 @@ ROOT_EXEC = (
     'projects/project-zomboid/tools/shutdown.sh',
     'tools/pi-usb-disk-check/pi-usb-disk-check.sh',
     'jobs/monitoring-smart/run.sh',
+    'tools/monitoring-smart/send.sh',
     'jobs/monitoring-proxmox/run.sh',
     'jobs/monitoring-proxmox-storage/run.sh',
     'tools/system-failed/system-failed-reset.sh',

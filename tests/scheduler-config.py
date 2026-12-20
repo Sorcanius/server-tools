@@ -8,6 +8,7 @@ import io
 import json
 import tempfile
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
+from types import SimpleNamespace
 sys.dont_write_bytecode = True
 path = Path(__file__).resolve().parents[1] / 'scheduler/configuration.py'
 spec = importlib.util.spec_from_file_location('scheduler_configuration', path)
@@ -48,18 +49,20 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans), {})
 
     def test_read_resolves_and_validates_profiles(self):
-        def read(profile, override=''):
+        def read(profile, override='', smart='["/dev/sda"]'):
             def secure(file, **kwargs):
                 file = Path(file)
-                if file == sc.JOBS or file == sc.SETTINGS:
+                if file in (sc.JOBS, sc.SETTINGS, sc.MONITORING):
                     return file.read_text(), None
                 if file.name == 'scheduler-groups.conf':
                     return 'monitoring=' + profile, None
                 if file.name == 'jobs.local.conf':
                     return override, None
+                if file == sc.LOCAL_MONITORING:
+                    return "smart_devices='" + smart + "'", None
                 return None, None
             output, error = io.StringIO(), io.StringIO()
-            with patch.object(sc.cfg, 'read_secure', side_effect=secure), patch.object(sys, 'argv', ['configuration.py', 'read']), redirect_stdout(output), redirect_stderr(error):
+            with patch.object(sc.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=621)), patch.object(sc.cfg, 'read_secure', side_effect=secure), patch.object(sys, 'argv', ['configuration.py', 'read']), redirect_stdout(output), redirect_stderr(error):
                 rc = sc.main()
             return rc, output.getvalue(), error.getvalue()
         for profile in ('disabled', 'enabled', 'lxc', 'proxmox'):
@@ -71,6 +74,16 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual('monitoring-smart' in data['launch_tokens'], profile in ('enabled', 'proxmox'))
         rc, output, _ = read('lxc', 'monitoring-smart.enabled=true\nmonitoring-system.failed_units=yes')
         self.assertEqual(rc, 0)
+        self.assertIn('monitoring-smart', json.loads(output)['launch_tokens'])
+        for profile in ('enabled', 'proxmox', 'lxc'):
+            rc, output, error = read(profile, 'monitoring-smart.enabled=true', '[]')
+            self.assertEqual(rc, 0, error)
+            plan = json.loads(output)
+            self.assertNotIn('monitoring-smart', plan['launch_tokens'])
+            self.assertEqual(plan['jobs']['monitoring-smart.enabled'], 'false')
+            self.assertIn('monitoring-cpu', plan['launch_tokens'])
+        rc, output, error = read('enabled', '', 'invalid')
+        self.assertEqual(rc, 0, error)
         self.assertIn('monitoring-smart', json.loads(output)['launch_tokens'])
         for profile, override in (('auto', ''), ('lxc', 'monitoring-system.failed_units=invalid')):
             rc, _, error = read(profile, override)
@@ -234,6 +247,10 @@ class PlanCacheTests(unittest.TestCase):
             sc.IDENTITY: '12345678-1234-4234-8234-123456789abc',
             sc.ROOT / 'scheduler/configuration.py': 'resolver code',
             sc.ROOT / 'lib/config.py': 'library code',
+            sc.ROOT / 'lib/monitoring.py': 'monitoring code',
+            sc.MONITORING: sc.MONITORING.read_text(),
+            sc.LOCAL_MONITORING: "smart_devices='" + json.dumps(["/dev/sda"]) + "'",
+
         }
         self.unsafe = set()
         self.reads = []
@@ -255,6 +272,7 @@ class PlanCacheTests(unittest.TestCase):
             tmp.unlink(missing_ok=True)
 
         for patcher in (patch.object(sc, 'PLAN_CACHE', self.cache),
+                        patch.object(sc.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=621)),
                         patch.object(sc.os, 'geteuid', return_value=0),
                         patch.object(sc.cfg, 'read_secure', side_effect=secure),
                         patch.object(sc.cfg, 'secure_dir'),
@@ -317,6 +335,21 @@ class PlanCacheTests(unittest.TestCase):
             sc.read_plan(cached=True)
         self.unsafe.clear()
         self.assertEqual(sc.read_plan(cached=True), expected)
+
+    def test_smart_configuration_changes_invalidate_plan(self):
+        self.files[sc.LOCAL / 'scheduler-groups.conf'] = 'monitoring=enabled'
+        initial = sc.read_plan(cached=True)
+        self.assertIn('monitoring-smart', initial['launch_tokens'])
+        self.files[sc.LOCAL_MONITORING] = "smart_devices='[]'"
+        disabled = sc.read_plan(cached=True)
+        self.assertNotIn('monitoring-smart', disabled['launch_tokens'])
+        self.assertIn('monitoring-cpu', disabled['launch_tokens'])
+        self.assertFalse(sc.read_job_inventory()['monitoring-smart']['enabled'])
+        self.files[sc.LOCAL_MONITORING] = "smart_devices='invalid'"
+        self.assertIn('monitoring-smart', sc.read_plan(cached=True)['launch_tokens'])
+        self.files[sc.LOCAL_MONITORING] = "smart_devices='[]'"
+        self.unsafe.add(sc.LOCAL_MONITORING)
+        self.assertIn('monitoring-smart', sc.read_plan(cached=True)['launch_tokens'])
 
     def test_corrupt_missing_and_unsafe_cache(self):
         expected = sc.read_plan(cached=True)

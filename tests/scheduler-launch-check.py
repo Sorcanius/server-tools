@@ -25,6 +25,15 @@ class ProofTests(unittest.TestCase):
     def proof(self, value='TRUE', checked=NOW):
         return check.make_proof('heartbeat', TOKEN, value, checked, *STAMPS)
 
+    def test_smart_configuration_and_validator_are_proof_inputs(self):
+        with patch.object(check.os.path, 'lexists', return_value=True):
+            names = {path for path, _, _ in check.config_inputs()}
+        self.assertIn(str(ROOT / 'config/monitoring.conf'), names)
+        self.assertIn('/etc/server-tools/jobs/monitoring.conf', names)
+        with patch.object(check.os.path, 'lexists', return_value=False):
+            self.assertNotIn('/etc/server-tools/jobs/monitoring.conf', {p for p, _, _ in check.config_inputs()})
+        self.assertIn(str(ROOT / 'lib/monitoring.py'), {path for path, _, _ in check.code_inputs()})
+
     def test_exact_value_and_fast_path(self):
         for value in ('TRUE', 'false', 'null', 'enabled'):
             with patch.object(check, 'stamps', return_value=STAMPS) as stamps, \

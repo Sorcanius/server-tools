@@ -116,12 +116,13 @@ def bucket(now, interval, offset):
     return (now - offset) // interval
 
 
-def needs_publish(previous, interval, offset, identity, now):
+def needs_publish(previous, interval, offset, identity, now, smart_enabled=None):
     current = bucket(now, interval, offset)
     return (previous.get('device_id') != identity or
             previous.get('interval') != interval or
             previous.get('offset') != offset or
-            previous.get('bucket') != current)
+            previous.get('bucket') != current or
+            (smart_enabled is not None and previous.get('smart_enabled') != smart_enabled))
 
 
 def read_state(path):
@@ -139,7 +140,9 @@ def write_state(path, details, identity, now):
     cfg.secure_dir(path.parent)
     record = dict(device_id=identity, snapshot_hash=details['snapshot_hash'],
                   interval=details['snapshot_interval_s'], offset=details['snapshot_offset_s'],
-                  bucket=bucket(now, details['snapshot_interval_s'], details['snapshot_offset_s']))
+                  bucket=bucket(now, details['snapshot_interval_s'], details['snapshot_offset_s']),
+                  smart_enabled=any(row['job_id'] == 'monitoring-smart' and row['enabled']
+                                    for row in details['jobs']))
     fd, name = tempfile.mkstemp(prefix='.snapshot-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -168,10 +171,14 @@ def publish(details):
     return result.returncode
 
 
+def smart_active(effective):
+    return 'monitoring-smart' in effective['launch_tokens']
+
+
 def due(effective, now):
     identity = cfg.read_secure(Path('/etc/server-tools/device-id'), gid=0, mode=0o600)[0].strip()
     interval, offset = snapshot_timing(effective['snapshot_settings'], identity)
-    return needs_publish(read_state(STATE), interval, offset, identity, now)
+    return needs_publish(read_state(STATE), interval, offset, identity, now, smart_active(effective))
 
 
 def main():
@@ -183,7 +190,7 @@ def main():
         interval, offset = snapshot_timing(effective['snapshot_settings'], identity)
         now = int(time.time())
         previous = read_state(STATE)
-        if not needs_publish(previous, interval, offset, identity, now):
+        if not needs_publish(previous, interval, offset, identity, now, smart_active(effective)):
             return 0
         jobs_text, _ = cfg.read_secure(sc.JOBS)
         revision = cfg.read_secure(Path('/var/lib/server-tools/public/revision'))[0].strip()

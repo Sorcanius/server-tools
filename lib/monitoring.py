@@ -76,3 +76,13 @@ def configured_paths(value):
     ):
         raise ValueError("Invalid paths")
     return paths
+
+def configured_smart_devices(value):
+    """Validate explicitly selected device paths; never discover devices."""
+    devices = json.loads(value)
+    if not isinstance(devices, list) or len(devices) > 32 or any(
+        not isinstance(d, str) or not re.fullmatch(r"/dev/[A-Za-z0-9_.+:/-]+", d)
+        or ".." in d.split("/") for d in devices
+    ):
+        raise ValueError("Invalid smart_devices")
+    return devices

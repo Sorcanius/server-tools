@@ -72,7 +72,7 @@ class PlanCache:
         data, settings = sc.read_inputs()
         plan = sc.resolve_plan(data, settings)
         definitions = list(sc.job_definitions(data[0]))
-        if fingerprint(inputs) != before:
+        if fingerprint(config_inputs()) != before:
             raise OSError('Scheduler configuration changed during read')
         self.stamp, self.checked = before, now
         self.plan, self.definitions = plan, definitions

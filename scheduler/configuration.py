@@ -8,6 +8,7 @@ from functools import lru_cache
 from hashlib import sha256
 from uuid import UUID, RFC_4122
 import json
+import grp
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
 import config as cfg
+from monitoring import configured_smart_devices
 
 ROOT = Path(__file__).resolve().parents[1]
 JOBS = ROOT / 'config/jobs.conf'
@@ -22,6 +24,8 @@ LOCAL = Path('/etc/server-tools/scheduler')
 SETTINGS = ROOT / 'config/scheduler.conf'
 PLAN_CACHE = Path('/run/server-tools/locks/scheduler-plan.json')
 IDENTITY = Path('/etc/server-tools/device-id')
+MONITORING = ROOT / 'config/monitoring.conf'
+LOCAL_MONITORING = Path('/etc/server-tools/jobs/monitoring.conf')
 
 # Declarative job-default overlays; resolution is shared by dispatch and snapshots.
 MONITORING_PROFILES = {
@@ -323,6 +327,19 @@ def validate_checkout():
         raise ValueError('Device identity mismatch')
 
 
+def smart_unconfigured():
+    """Only proven empty configuration suppresses periodic SMART monitoring."""
+    try:
+        default, _ = cfg.read_secure(MONITORING)
+        local, _ = cfg.read_secure(LOCAL_MONITORING, optional=True,
+                                   gid=grp.getgrnam('server-tools').gr_gid, mode=0o640)
+        settings = cfg.effective(default, local or '', MONITORING, LOCAL_MONITORING)
+        return not configured_smart_devices(settings['smart_devices'])
+    except (cfg.ConfigError, ValueError, KeyError, TypeError):
+        # Keep the existing job/configuration-error path for invalid settings.
+        return False
+
+
 def read_inputs():
     """Read the exact inputs used by the resolver, with the original safety checks."""
     jobs_text = cfg.read_secure(JOBS)[0]
@@ -343,11 +360,11 @@ def read_inputs():
             device_delay_factor(identity)
         except ValueError:
             raise cfg.ConfigError('CONFIG_INVALID_VALUE', IDENTITY) from None
-    return (jobs_text, settings_template, settings_local, *local_texts, identity), settings
+    return (jobs_text, settings_template, settings_local, *local_texts, identity, smart_unconfigured()), settings
 
 
 def resolve_plan(inputs, settings):
-    jobs_text, _, _, groups_text, overrides_text, identity = inputs
+    jobs_text, _, _, groups_text, overrides_text, identity, smart_empty = inputs
     central = defaults(jobs_text)
     result = []
     local_overrides = {}
@@ -378,6 +395,10 @@ def resolve_plan(inputs, settings):
                 raise cfg.ConfigError('CONFIG_INVALID_VALUE', target, key=key)
         result.append(values)
     result[0], result[1], profile = resolve_monitoring_profile(*result, local_overrides)
+    # A configured device is a prerequisite, even with an explicit enabled=true.
+    # This is effective enablement only; never rewrite a local override.
+    if smart_empty and 'monitoring-smart.enabled' in result[1]:
+        result[1]['monitoring-smart.enabled'] = 'false'
     intervals = {key[:-len('.schedule')]: nominal_interval_seconds(value)
                  for key, value in result[1].items() if key.endswith('.schedule')}
     for key, value in result[1].items():
@@ -397,7 +418,7 @@ def plan_key(inputs):
     # A checkout can change the resolver without changing any configuration.
     # Hash the actual code as well as the exact securely read configuration.
     code = [cfg.read_secure(path)[0] for path in
-            (ROOT / 'scheduler/configuration.py', ROOT / 'lib/config.py')]
+            (ROOT / 'scheduler/configuration.py', ROOT / 'lib/config.py', ROOT / 'lib/monitoring.py')]
     return sha256(json.dumps([1, inputs, code], ensure_ascii=True).encode()).hexdigest()
 
 

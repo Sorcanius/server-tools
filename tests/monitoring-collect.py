@@ -5,6 +5,8 @@ import unittest
 from unittest.mock import patch
 import subprocess
 import tempfile
+import stat
+from types import SimpleNamespace
 
 path = Path(__file__).resolve().parents[1] / "lib/monitoring-collect.py"
 spec = importlib.util.spec_from_file_location("collect", path)
@@ -148,6 +150,106 @@ class Collect(unittest.TestCase):
                 self.assertEqual((data, problems, status), ({"paths": []}, [], "ok"))
                 self.assertEqual(c.category(problems, status), "info")
         command.assert_not_called()
+
+    def smart_sample(self, **overrides):
+        data = {
+            "smart_status": {"passed": True},
+            "temperature": {"current": 57},
+            "nvme_smart_health_information_log": {
+                "temperature": 57, "temperature_sensors": [57, None, 72],
+                "critical_warning": 0, "percentage_used": 64,
+                "warning_temp_time": 5999, "critical_comp_time": 1839,
+                "media_errors": 0, "num_err_log_entries": 12,
+                "unsafe_shutdowns": 2, "available_spare": 100,
+                "available_spare_threshold": 10, "power_on_hours": 1234},
+            "smartctl": {"output": ["Warning  Comp. Temp. Threshold:     70 Celsius",
+                                     "Critical Comp. Temp. Threshold:     80 Celsius"]},
+            "serial_number": "not-published"}
+        data.update(overrides)
+        return data
+
+    def test_smart_nvme_projection_and_active_warnings(self):
+        for health, warning, code, severity in ((True, 0, 0, None),
+                (False, 2, 8, "critical"), (True, 2, 0, "critical"),
+                (True, 0, 16, "warning"), (False, 0, 12, "critical")):
+            data = self.smart_sample(smart_status={"passed": health})
+            data["nvme_smart_health_information_log"]["critical_warning"] = warning
+            row = {"device": "/dev/nvme0n1"}
+            problems, partial = c.smart_observation(data, row, code)
+            self.assertEqual(row["temperature_c"], 57)
+            self.assertEqual(row["temperature_sensors_c"], [57, None, 72])
+            self.assertEqual(row["temperature_warning_threshold_c"], 70)
+            self.assertEqual(row["temperature_critical_threshold_c"], 80)
+            self.assertEqual(row["percentage_used"], 64)
+            self.assertEqual(row["warning_temperature_minutes"], 5999)
+            self.assertEqual(row["critical_temperature_minutes"], 1839)
+            self.assertEqual(row["media_errors"], 0)
+            self.assertEqual(row["error_log_entries"], 12)
+            self.assertNotIn("serial_number", row)
+            self.assertEqual(partial, bool(code & 7))
+            self.assertEqual([p["severity"] for p in problems], [severity] if severity else [])
+        data = self.smart_sample(nvme_composite_temperature_threshold={"warning": 75, "critical": 85})
+        row = {"device": "/dev/nvme0"}
+        c.smart_observation(data, row, 0)
+        self.assertEqual((row["temperature_warning_threshold_c"], row["temperature_critical_threshold_c"]), (75, 85))
+
+    def test_smart_ata_and_missing_fields(self):
+        data = {"smart_status": {"passed": True},
+                "temperature": {"current": 32, "op_limit_max": 60, "op_limit_min": 0,
+                                "lifetime_over_limit_minutes": 5},
+                "endurance_used": {"current_percent": 8},
+                "ata_smart_attributes": {"table": [
+                    {"id": 5, "raw": {"value": 4}}, {"id": 197, "raw": {"value": 1}},
+                    {"id": 198, "raw": {"value": 0}}, {"id": 199, "raw": {"value": 3}},
+                    {"id": 190, "name": "Airflow_Temperature_Cel", "raw": {"string": "31 (Min/Max 20/42)", "value": 999}},
+                    {"id": 194, "name": "Temperature_Celsius", "raw": {"string": "32", "value": 123456}}]}}
+        row = {"device": "/dev/sda"}
+        problems, partial = c.smart_observation(data, row, 0)
+        self.assertFalse(partial)
+        self.assertEqual(row["ata_temperature_sensors_c"], {"190": 31, "194": 32})
+        self.assertEqual(row["percentage_used"], 8)
+        self.assertEqual(row["temperature_warning_threshold_c"], 60)
+        self.assertIsNone(row["temperature_critical_threshold_c"])
+        self.assertIsNone(row["temperature_sensors_c"])
+        self.assertIsNone(row["warning_temperature_minutes"])
+        self.assertEqual(row["temperature_lifetime_over_limit_minutes"], 5)
+        self.assertEqual(row["interface_crc_errors"], 3)
+        self.assertEqual(problems[0]["metric"], "smart_sectors")
+        row = {"device": "/dev/sdb"}
+        problems, partial = c.smart_observation({"smart_status": {"passed": True},
+                                                "temperature": {"current": False}}, row, 0)
+        self.assertFalse(partial)
+        self.assertEqual(problems, [])
+        self.assertIsNone(row["temperature_c"])
+        self.assertIsNone(row["percentage_used"])
+        self.assertIsNone(row["reallocated"])
+        self.assertIsNone(row["media_errors"])
+        for data, code in (({}, 0), ([], 0), ({}, -9)):
+            self.assertEqual(c.smart_observation(data, {"device": "/dev/sdb"}, code), ([], True))
+
+    def test_smart_device_probe_selection_and_no_wakeup(self):
+        settings = {"smart_devices": '["/dev/nvme0","/dev/sda","/dev/tty0"]'}
+        modes = [SimpleNamespace(st_mode=stat.S_IFCHR), SimpleNamespace(st_mode=stat.S_IFBLK),
+                 SimpleNamespace(st_mode=stat.S_IFCHR)]
+        replies = [subprocess.CompletedProcess([], 0, c.json.dumps(self.smart_sample())),
+                   subprocess.CompletedProcess([], 0, "{}")]
+        with patch.object(c.shutil, "which", return_value="/usr/sbin/smartctl"), \
+                patch.object(c.os, "stat", side_effect=modes), \
+                patch.object(c.os.path, "realpath", side_effect=lambda p: p), \
+                patch.object(c, "cmd", side_effect=replies) as command:
+            data, problems, status = c.smart("system", settings, {})
+        self.assertEqual(status, "partial")
+        self.assertEqual([r["status"] for r in data["disks"]], ["ok", "skipped_or_unknown", "unknown"])
+        self.assertEqual(problems, [])
+        self.assertEqual(command.call_count, 2)
+        for call, device in zip(command.call_args_list, ("/dev/nvme0", "/dev/sda")):
+            self.assertEqual(call.args, (["/usr/sbin/smartctl", "-j=o", "-x", "-n", "standby,0", device], 8))
+        with patch.object(c, "cmd") as command:
+            self.assertEqual(c.smart("system", {"smart_devices": "[]"}, {}), ({"disks": []}, [], "not_configured"))
+            command.assert_not_called()
+        for value in ("null", "true", '["/tmp/test"]', '["/dev/../etc"]', "[3]", "{", '["bad"]'):
+            with self.subTest(value=value), self.assertRaises(c.ConfigurationError):
+                c.smart("system", {"smart_devices": value}, {})
 
     def test_hardware_not_configured(self):
         self.assertEqual(c.smart("system", {"smart_devices":"[]"}, {})[2], "not_configured")

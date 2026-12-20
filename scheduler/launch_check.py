@@ -23,14 +23,15 @@ def code_inputs(root=ROOT):
     return [(os.path.join(root, name), False, None) for name in
             ('scheduler/daemon.py', 'scheduler/configuration.py',
              'scheduler/config-snapshot.py', 'scheduler/launch_check.py',
-             'scheduler/run-job.sh', 'lib/config.py')]
+             'scheduler/run-job.sh', 'lib/config.py', 'lib/monitoring.py')]
 
 
 def config_inputs(root=ROOT, etc='/etc/server-tools',
                   public='/var/lib/server-tools/public',
                   runtime='/run/server-tools/locks'):
-    return [(os.path.join(root, 'config/jobs.conf'), False, None),
+    inputs = [(os.path.join(root, 'config/jobs.conf'), False, None),
             (os.path.join(root, 'config/scheduler.conf'), False, None),
+            (os.path.join(root, 'config/monitoring.conf'), False, None),
             *((os.path.join(etc, 'scheduler', name), True, 0o600) for name in
               ('scheduler.conf', 'scheduler-groups.conf', 'jobs.local.conf')),
             (os.path.join(etc, 'device-id'), False, 0o600),
@@ -40,6 +41,12 @@ def config_inputs(root=ROOT, etc='/etc/server-tools',
             (os.path.join(public, 'revision'), False, None),
             (os.path.join(root, '.git/HEAD'), False, None),
             (os.path.join(runtime, 'scheduler-ready'), False, 0o600)]
+    # The optional monitoring directory may not have been provisioned if
+    # its setup failed. Do not block unrelated jobs merely for its absence.
+    # Including it as soon as it exists invalidates both plan and launch proof.
+    if os.path.lexists(os.path.join(etc, 'jobs')):
+        inputs.append((os.path.join(etc, 'jobs/monitoring.conf'), True, None))
+    return inputs
 
 
 def fingerprint(inputs):

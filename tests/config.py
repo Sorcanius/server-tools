@@ -185,7 +185,8 @@ class PlanCacheFilesystemTests(unittest.TestCase):
             local = repo / 'local'
             local.mkdir(mode=0o700)
             for relative in ('config/jobs.conf', 'config/scheduler.conf',
-                             'scheduler/configuration.py', 'lib/config.py'):
+                             'config/monitoring.conf', 'scheduler/configuration.py',
+                             'lib/config.py', 'lib/monitoring.py'):
                 target = repo / relative
                 target.parent.mkdir(exist_ok=True)
                 target.write_bytes((ROOT / relative).read_bytes())
@@ -195,6 +196,8 @@ class PlanCacheFilesystemTests(unittest.TestCase):
             cache = local / 'plan.json'
             with patch.multiple(scheduler, ROOT=repo, JOBS=repo / 'config/jobs.conf',
                                 SETTINGS=repo / 'config/scheduler.conf', LOCAL=local,
+                                MONITORING=repo / 'config/monitoring.conf',
+                                LOCAL_MONITORING=local / 'monitoring.conf',
                                 PLAN_CACHE=cache, IDENTITY=local / 'device-id'):
                 original = scheduler.read_plan(cached=True)
                 self.assertEqual(cache.stat().st_uid, 0)

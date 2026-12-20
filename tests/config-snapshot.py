@@ -29,7 +29,8 @@ class SnapshotTests(unittest.TestCase):
         return text, dict(groups=group_values, jobs=job_values, monitoring_profile=profile,
                           intervals={k[:-9]:snap.sc.nominal_interval_seconds(v)
                                      for k,v in job_values.items() if k.endswith('.schedule')},
-                          delay_plans=plans, snapshot_settings=settings)
+                          delay_plans=plans, snapshot_settings=settings,
+                          launch_tokens=snap.sc.launch_tokens(text, group_values, job_values, plans))
 
     def test_profiles(self):
         for profile in ('disabled', 'enabled', 'lxc', 'proxmox'):
@@ -113,11 +114,27 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
 
+    def test_smart_enablement_snapshot_due_on_change(self):
+        text, config = self.config()
+        config['jobs']['monitoring-smart.enabled'] = 'false'
+        config['launch_tokens'].pop('monitoring-smart')
+        data = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+        row = next(j for j in data['jobs'] if j['job_id'] == 'monitoring-smart')
+        self.assertFalse(row['enabled'])
+        self.assertFalse(row['job_enabled'])
+        interval, offset = data['snapshot_interval_s'], data['snapshot_offset_s']
+        now = 100 * interval + offset
+        old = dict(device_id=IDENTITY, interval=interval, offset=offset, bucket=100, smart_enabled=True)
+        self.assertTrue(snap.needs_publish(old, interval, offset, IDENTITY, now, snap.smart_active(config)))
+        old['smart_enabled'] = False
+        self.assertFalse(snap.needs_publish(old, interval, offset, IDENTITY, now, snap.smart_active(config)))
+        self.assertTrue(snap.needs_publish(old, interval, offset, IDENTITY, now, True))
+
     def test_not_due_skips_construction(self):
         _, config = self.config()
         interval, offset = snap.snapshot_timing(config['snapshot_settings'], IDENTITY)
         now = 100 * interval + offset
-        previous = dict(device_id=IDENTITY, interval=interval, offset=offset, bucket=100)
+        previous = dict(device_id=IDENTITY, interval=interval, offset=offset, bucket=100, smart_enabled=True)
         with patch.object(snap.os, 'geteuid', return_value=0), \
                 patch.object(snap.json, 'load', return_value=config), \
                 patch.object(snap.time, 'time', return_value=now), \

@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from monitoring import category, interval, violations, configured_services, configured_paths
+from monitoring import category, interval, violations, configured_services, configured_paths, configured_smart_devices
 import config as cfg
 
 PROC = Path("/proc")
@@ -372,13 +372,114 @@ def raid(sc, settings, thresholds):
     return {"arrays": rows}, problems, "partial" if partial else ("ok" if rows else "not_applicable")
 
 
+def smart_number(value, *, counter=False):
+    # JSON booleans are not measurements. Negative temperatures are valid.
+    return value if type(value) is int and (not counter or value >= 0) else None
+
+
+def smart_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def smart_first(*values, counter=False):
+    return next((v for value in values if (v := smart_number(value, counter=counter)) is not None), None)
+
+
+def smart_temperature_threshold(data, name):
+    """Older smartctl versions expose NVMe Identify limits only in text."""
+    limits = smart_dict(data.get("nvme_composite_temperature_threshold"))
+    temp = smart_dict(data.get("temperature"))
+    value = smart_first(limits.get(name), temp.get(
+        "op_limit_max" if name == "warning" else "critical_limit_max"))
+    if value is not None:
+        return value
+    lines = smart_dict(data.get("smartctl")).get("output")
+    if not isinstance(lines, list):
+        return None
+    pattern = re.compile(r"^" + name + r"\s+Comp\. Temp\. Threshold:\s*(-?\d+)\s+Celsius\s*$", re.I)
+    for line in lines:
+        match = pattern.fullmatch(line.strip()) if isinstance(line, str) else None
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def smart_observation(data, row, returncode):
+    """Project only typed SMART measurements, never the raw command output."""
+    if not isinstance(data, dict) or returncode < 0:
+        return [], True
+    health = smart_dict(data.get("smart_status")).get("passed")
+    nvme = smart_dict(data.get("nvme_smart_health_information_log"))
+    temp = smart_dict(data.get("temperature"))
+    attrs = smart_dict(data.get("ata_smart_attributes")).get("table")
+    attrs = {a["id"]: a for a in attrs if isinstance(a, dict) and type(a.get("id")) is int} if isinstance(attrs, list) else {}
+    def attribute(code):
+        return smart_number(smart_dict(attrs.get(code, {}).get("raw")).get("value"), counter=True)
+    warning = smart_number(nvme.get("critical_warning"), counter=True)
+    # Preserve a device-reported active failure even when ancillary data is missing.
+    problems = []
+    if health is False or returncode & 8 or warning:
+        problems.append(dict(metric="smart_health", target=row["device"], severity="critical", value=False))
+    elif returncode & 16:
+        problems.append(dict(metric="smart_health", target=row["device"], severity="warning", value=False))
+    if type(health) is not bool:
+        row["status"] = "skipped_or_unknown"
+        return problems, True
+
+    sensors = nvme.get("temperature_sensors")
+    # Keep positional NVMe sensor numbers, including absent intermediate sensors.
+    sensors = [smart_number(v) for v in sensors[:8]] if isinstance(sensors, list) else None
+    # ATA SMART raw values can be packed; only known temperature attributes
+    # with a plainly rendered Celsius value are interpreted, not arbitrary IDs.
+    ata_sensors = {}
+    for code, attr in attrs.items():
+        name = attr.get("name")
+        raw = smart_dict(attr.get("raw")).get("string")
+        if isinstance(name, str) and name in ("Temperature_Celsius", "Airflow_Temperature_Cel",
+                                              "Temperature_Internal") and isinstance(raw, str):
+            match = re.fullmatch(r"(-?\d+)(?:\s+\(.*\))?", raw.strip())
+            if match:
+                ata_sensors[str(code)] = int(match.group(1))
+    row.update(status="partial" if returncode & 7 else "ok", passed=health,
+               temperature_c=smart_first(temp.get("current"), nvme.get("temperature")),
+               temperature_sensors_c=sensors,
+               ata_temperature_sensors_c=ata_sensors or None,
+               temperature_warning_threshold_c=smart_temperature_threshold(data, "warning"),
+               temperature_critical_threshold_c=smart_temperature_threshold(data, "critical"),
+               temperature_operating_min_c=smart_number(temp.get("op_limit_min")),
+               temperature_drive_trip_c=smart_first(temp.get("drive_trip"),
+                   smart_dict(data.get("scsi_temperature")).get("drive_trip")),
+               temperature_lifetime_max_c=smart_number(temp.get("lifetime_max")),
+               temperature_lifetime_min_c=smart_number(temp.get("lifetime_min")),
+               temperature_lifetime_over_limit_minutes=smart_number(temp.get("lifetime_over_limit_minutes"), counter=True),
+               temperature_lifetime_under_limit_minutes=smart_number(temp.get("lifetime_under_limit_minutes"), counter=True),
+               percentage_used=smart_first(nvme.get("percentage_used"),
+                   smart_dict(data.get("endurance_used")).get("current_percent"), counter=True),
+               power_on_hours=smart_first(smart_dict(data.get("power_on_time")).get("hours"),
+                                         nvme.get("power_on_hours"), counter=True),
+               reallocated=attribute(5), pending=attribute(197), uncorrectable=attribute(198),
+               interface_crc_errors=attribute(199),
+               scsi_grown_defects=smart_number(data.get("scsi_grown_defect_list"), counter=True),
+               nvme_critical_warning=warning,
+               media_errors=smart_number(nvme.get("media_errors"), counter=True),
+               error_log_entries=smart_number(nvme.get("num_err_log_entries"), counter=True),
+               unsafe_shutdowns=smart_number(nvme.get("unsafe_shutdowns"), counter=True),
+               warning_temperature_minutes=smart_number(nvme.get("warning_temp_time"), counter=True),
+               critical_temperature_minutes=smart_number(nvme.get("critical_comp_time"), counter=True),
+               available_spare_percent=smart_first(nvme.get("available_spare"),
+                   smart_dict(data.get("spare_available")).get("current_percent"), counter=True),
+               available_spare_threshold_percent=smart_first(nvme.get("available_spare_threshold"),
+                   smart_dict(data.get("spare_available")).get("threshold_percent"), counter=True))
+    if not problems and ((row["pending"] or 0) > 0 or (row["uncorrectable"] or 0) > 0):
+        problems.append(dict(metric="smart_sectors", target=row["device"], severity="warning", value=True))
+    return problems, row["status"] != "ok"
+
+
 def smart(sc, settings, thresholds):
-    devices = json.loads(settings["smart_devices"])
-    if not isinstance(devices, list) or len(devices) > 32 or any(
-        not isinstance(d, str) or not re.fullmatch(r"/dev/[A-Za-z0-9_.+:/-]+", d) or ".." in d.split("/")
-        for d in devices
-    ):
-        raise ConfigurationError("Invalid smart_devices")
+    try:
+        devices = configured_smart_devices(settings["smart_devices"])
+    except (ValueError, KeyError) as exc:
+        raise ConfigurationError("Invalid smart_devices") from exc
     if not devices:
         return {"disks": []}, [], "not_configured"
     binary = shutil.which("smartctl")
@@ -388,31 +489,18 @@ def smart(sc, settings, thresholds):
     for device in devices:
         row = dict(device=device, status="unknown")
         try:
-            if not stat.S_ISBLK(os.stat(device).st_mode):
-                raise ValueError("Not a block device")
-            # No tests, scans, or wakeups; standby result is distinguished
-            # from an actual health observation by absence of health fields.
-            r = cmd([binary, "-j", "-H", "-A", "-n", "standby,0", device], 8)
+            mode = os.stat(device).st_mode
+            # Explicit block devices and NVMe controller character devices only.
+            if not (stat.S_ISBLK(mode) or (stat.S_ISCHR(mode) and
+                    re.fullmatch(r"/dev/nvme[0-9]+", os.path.realpath(device)))):
+                raise ValueError("Not a supported disk device")
+            # Extended read-only statistics; no tests, scans or disk changes.
+            # -n standby,0 preserves the no-wakeup behavior where supported.
+            r = cmd([binary, "-j=o", "-x", "-n", "standby,0", device], 8)
             data = json.loads(r.stdout)
-            health = data.get("smart_status", {}).get("passed")
-            if health is not True and health is not False:
-                row["status"] = "skipped_or_unknown"
-                partial = True
-            else:
-                row.update(status="ok" if not r.returncode & 7 else "partial", passed=health,
-                           temperature_c=data.get("temperature", {}).get("current"),
-                           power_on_hours=data.get("power_on_time", {}).get("hours"))
-                attrs = {a["id"]: a.get("raw", {}).get("value")
-                         for a in data.get("ata_smart_attributes", {}).get("table", [])}
-                row.update(reallocated=attrs.get(5), pending=attrs.get(197), uncorrectable=attrs.get(198))
-                nvme = data.get("nvme_smart_health_information_log", {})
-                row.update(nvme_critical_warning=nvme.get("critical_warning"), media_errors=nvme.get("media_errors"))
-                if health is False or r.returncode & 8 or nvme.get("critical_warning", 0):
-                    problems.append(dict(metric="smart_health", target=device, severity="critical", value=False))
-                elif (row["pending"] or 0) > 0 or (row["uncorrectable"] or 0) > 0:
-                    problems.append(dict(metric="smart_sectors", target=device, severity="warning", value=True))
-                if row["status"] != "ok":
-                    partial = True
+            detected, incomplete = smart_observation(data, row, r.returncode)
+            problems.extend(detected)
+            partial = partial or incomplete
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             partial = True
         rows.append(row)

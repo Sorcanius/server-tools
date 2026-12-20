@@ -25,7 +25,7 @@ monitoring-system.failed_units=true
 monitoring-services.enabled=false
 ```
 
-A disabled group always blocks its jobs, including locally enabled ones. Hardware collectors still require supported scope/interfaces even when explicitly enabled. To monitor only selected services in a standard profile, use `monitoring-system.failed_units=false` and configure `services` below. This suppresses both global systemd-state and failed-unit queries; their output fields become null, never a fabricated healthy zero. Uptime and reboot-required remain collected.
+A disabled group always blocks its jobs, including locally enabled ones. Hardware collectors still require supported scope/interfaces even when explicitly enabled. Regular SMART scheduling also requires a nonempty, valid device selection (see SMART monitoring). To monitor only selected services in a standard profile, use `monitoring-system.failed_units=false` and configure `services` below. This suppresses both global systemd-state and failed-unit queries; their output fields become null, never a fabricated healthy zero. Uptime and reboot-required remain collected.
 
 The job runner passes the validated setting to the collector as `SERVER_TOOLS_FAILED_UNITS`, including across user switches and timeouts. Direct manual collector/legacy runner calls default to failed-unit collection; set `SERVER_TOOLS_FAILED_UNITS=false` explicitly for a manual LXC test. Scheduler profile selection only affects scheduler-managed runs.
 
@@ -98,9 +98,77 @@ smart_devices='[]'
 filesystem_types='["ext4","xfs","btrfs","zfs"]'
 ```
 
-By default no services or SMART devices are selected; filesystems include common local types and overlay, not network mounts. Explicitly configure canonical systemd unit names; aliases may not match the returned Id. SMART requires smartmontools installed by the operator and a non-container device with explicitly selected block-device paths. The root SMART job does not auto-scan, start self-tests, install packages or modify disks. Standby skip relies on supported smartctl/device interfaces; verify actual no-wakeup behavior before enabling on sleeping disks. Software RAID currently covers Linux md only. ZFS pool and hardware controller health are not covered. Filesystem command timeout 2s per mount; scheduler provides overall timeout. No service restarts or other repair actions.
+By default no services or SMART devices are selected; filesystems include common local types and overlay, not network mounts. Explicitly configure canonical systemd unit names; aliases may not match the returned Id. SMART requires smartmontools installed by the operator and a non-container system with explicitly selected block-device or NVMe controller paths. The root SMART job does not auto-scan, start self-tests, install packages or modify disks. Standby skip relies on supported smartctl/device interfaces; verify actual no-wakeup behavior before enabling on sleeping disks. Software RAID currently covers Linux md only. ZFS pool and hardware controller health are not covered. Filesystem command timeout 2s per mount; scheduler provides overall timeout. No service restarts or other repair actions.
 
 Offline: python3 -B tests/monitoring-collect.py; python3 -B tests/monitoring-cpu.py; bash tests/mqtt-contract.sh; bash tests/output-contract.sh. Current inventory is deliberately minimal.
+
+## SMART monitoring
+
+The default cadence remains 1800 seconds, root, with the existing 300-second
+scheduler timeout. Configure physical devices explicitly, for example:
+
+```ini
+smart_devices='["/dev/nvme0n1","/dev/disk/by-id/ata-example"]'
+```
+
+A valid empty list disables the periodic SMART job in the effective scheduler
+plan and configuration snapshot, even with an explicit job enablement override.
+It does not change any local configuration file. A change in effective SMART
+enablement also makes the next configuration snapshot due, independently of
+its normal period. Invalid configuration is not treated as an empty list.
+A race with removal of the last device after launch validation suppresses
+the scheduled empty observation; no raw disk commands are issued.
+
+To explicitly send one observation using the current configuration, regardless
+of the scheduler's group or job enablement, run as root:
+
+```bash
+sudo /opt/server-tools/tools/monitoring-smart/send.sh
+```
+
+The manual job shares the normal repository and SMART job locks. It refuses to
+overlap a running SMART observation and respects the configured output switch.
+A successful manual send reports broker acknowledgement, not any application
+processing beyond MQTT. An empty list sends an `info` observation with
+`collection_status=not_configured`, `disks=[]`, `violations=[]` and no
+scheduled interval. Invalid configuration or inaccessible devices are not
+reported as healthy. The manual tool changes neither configuration nor scheduler
+state.
+
+The collector uses smartctl extended read-only information, with the existing
+eight-second per-device timeout and standby guard. It accepts block-device
+paths and explicitly configured NVMe controller character-device paths. No
+automatic selection, self-tests or disk modification. For drives or bridges
+without supported standby detection, verify behavior before use.
+
+The existing `disks` array keeps its current fields and adds:
+
+- `temperature_sensors_c`: NVMe sensors indexed from 1, preserving null
+  positions; `ata_temperature_sensors_c`: clearly identified ATA temperature
+  attributes by attribute ID. Primary temperature remains `temperature_c`.
+- `temperature_warning_threshold_c`, `temperature_critical_threshold_c`,
+  `temperature_operating_min_c`, `temperature_drive_trip_c`, lifetime min/max and lifetime
+  over-/under-limit minutes, where reported. For older smartctl NVMe
+  implementations the exact Celsius Identify threshold lines in the local
+  JSON-enclosed text output are used if structured limits are unavailable.
+- `percentage_used` (NVMe / standardized endurance statistic),
+  `available_spare_percent`, `available_spare_threshold_percent`.
+- `warning_temperature_minutes`, `critical_temperature_minutes`,
+  `error_log_entries`, `unsafe_shutdowns`, `interface_crc_errors`,
+  `scsi_grown_defects`,
+  alongside the original media/sector counters.
+
+Unsupported/absent optional values are null on a valid observation, not zero;
+no raw logs, serial numbers or arbitrary vendor-specific attributes are sent.
+No locally defined temperature or wear limits are introduced. A device SMART
+failure or active NVMe Critical Warning remains critical; a current ATA
+pre-failure threshold warning or pending/uncorrectable sectors retains an
+active violation. Informational temperature/health counters alone do not
+generate repeated violations; the collector stores no state or history.
+Standby, timeouts and invalid observations remain partial/unknown.
+
+Offline: `python3 -B tests/monitoring-collect.py`,
+`bash tests/monitoring-smart-output.sh`, `bash tests/mqtt-contract.sh`.
 
 ## Proxmox monitoring
 
