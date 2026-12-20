@@ -40,6 +40,7 @@ ROOT_READ = (
     'config/scheduler.conf',
     'scheduler/configuration.py',
     'scheduler/daemon.py',
+    'scheduler/launch_check.py',
     'scheduler/config-snapshot.py',
     'config/sync.conf',
     'config/logrotate.conf',

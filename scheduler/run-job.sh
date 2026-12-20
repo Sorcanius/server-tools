@@ -18,6 +18,7 @@ nominal_slot="${8:-}"
 run_id="${9:-}"
 run_telemetry="${10:-false}"
 expected_duration="${11:-null}"
+launch_proof="${12:-}"
 
 [[ "$job_id" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "invalid job id" >&2; exit 2; }
 [[ "$timeout_seconds" =~ ^(0|[1-9][0-9]{0,6})$ ]] || { echo "invalid timeout" >&2; exit 2; }
@@ -106,7 +107,14 @@ publish_run() {
 }
 # Recheck effective enablement and execution settings after waiting and sync.
 if [[ -n "$launch_token" ]]; then
-    current=$(/usr/bin/python3 -I -B -S /opt/server-tools/scheduler/configuration.py check-job "$job_id") || exit 2
+    if [[ -n "$launch_proof" ]]; then
+        checker=/opt/server-tools/scheduler/launch_check.py
+        safe_job_path "$checker" || exit 2
+        current=$(/usr/bin/python3 -I -B -S "$checker" "$job_id" "$launch_token" "$launch_proof") || exit 2
+    else
+        # Compatibility for older/manual runner invocations without a proof.
+        current=$(/usr/bin/python3 -I -B -S /opt/server-tools/scheduler/configuration.py check-job "$job_id") || exit 2
+    fi
     IFS='|' read -r current_token failed_units <<< "$current" || exit 2
     if [[ "$current_token" != "$launch_token" ]]; then
         printf '%s job=%s status=skipped reason=configuration-changed\n' "$(date --iso-8601=seconds)" "$job_id" >> "$logfile"

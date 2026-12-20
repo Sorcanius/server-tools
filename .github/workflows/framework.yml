@@ -22,6 +22,7 @@ jobs:
           python3 -B tests/config-snapshot.py
           python3 -B tests/bootstrap-maintenance.py
           python3 -B tests/scheduler-dispatch.py
+          sudo python3 -B tests/scheduler-launch-check.py
           sudo python3 -B tests/scheduler-runtime.py
       - name: Legacy inventory
         run: python3 -B tests/legacy-check.py

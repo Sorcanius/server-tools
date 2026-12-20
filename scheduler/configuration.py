@@ -304,6 +304,25 @@ def sync_config():
         print(f'{name}: {cfg.sync(JOBS, target, 0, 0o600, central_text=template)}')
 
 
+def validate_checkout():
+    """Require the selected, prepared checkout and matching device identity."""
+    public = Path('/var/lib/server-tools/public')
+    branch = cfg.launcher_branch(Path('/etc/server-tools/config/sync.conf'))
+    published = cfg.read_secure(public / 'branch')[0].strip()
+    revision = cfg.read_secure(public / 'revision')[0].strip()
+    head = cfg.read_secure(ROOT / '.git/HEAD')[0].strip()
+    ready = cfg.read_secure(Path('/run/server-tools/locks/scheduler-ready'),
+                            mode=0o600, gid=0)[0].strip()
+    if (branch != published or head != 'ref: refs/heads/' + branch or
+            not re.fullmatch(r'[0-9a-f]{40,64}', revision) or
+            ready != branch + ' ' + revision):
+        raise ValueError('Checkout not ready')
+    identity = cfg.read_secure(IDENTITY, mode=0o600, gid=0)[0].strip()
+    device_delay_factor(identity)
+    if identity != cfg.read_secure(public / 'device-id')[0].strip():
+        raise ValueError('Device identity mismatch')
+
+
 def read_inputs():
     """Read the exact inputs used by the resolver, with the original safety checks."""
     jobs_text = cfg.read_secure(JOBS)[0]

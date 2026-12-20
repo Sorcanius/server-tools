@@ -20,49 +20,22 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scheduler'))
 import configuration as sc
+import launch_check
 
 cfg = sc.cfg
 RUNTIME = Path('/run/server-tools/locks')
 STATE = Path('/var/lib/server-tools/scheduler')
 BOOTSTRAP = Path('/var/lib/server-tools/bootstrap')
-PUBLIC = Path('/var/lib/server-tools/public')
-SYNC = Path('/etc/server-tools/config/sync.conf')
 READY = RUNTIME / 'scheduler-ready'
 BOOL_TRUE = ('true', '1', 'yes', 'on', 'enabled')
-PERIODIC_CHECK = 3600
+PERIODIC_CHECK = launch_check.MAX_AGE
 
 
-def plain_stat(path, optional=False, mode=None):
-    """Metadata only, with the same file/ancestor policy as read_secure."""
-    cfg.secure_dir(path.parent)
-    try:
-        s = path.lstat()
-    except FileNotFoundError:
-        if not optional:
-            raise
-        return None
-    cfg.check_regular(s)
-    if s.st_size > cfg.MAX_BYTES:
-        raise OSError('Oversized scheduler input')
-    if mode is not None and (stat.S_IMODE(s.st_mode) & ~mode or
-                            (s.st_mode & 0o040 and s.st_gid != 0)):
-        raise OSError('Unsafe scheduler input mode')
-    return (s.st_dev, s.st_ino, s.st_mode, s.st_uid, s.st_gid, s.st_nlink,
-            s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-
-
-def fingerprint(inputs):
-    parents = {parent for path, _, _ in inputs for parent in path.parents}
-    result = []
-    for path in sorted(parents):
-        s = path.lstat()
-        if not stat.S_ISDIR(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022:
-            raise OSError('Unsafe scheduler input directory')
-        # Directory timestamps change with unrelated state writes.
-        result.append((str(path), s.st_dev, s.st_ino, s.st_mode, s.st_uid, s.st_gid))
-    result.extend((str(path), plain_stat(path, optional, mode))
-                  for path, optional, mode in inputs)
-    return tuple(result)
+# Share the exact metadata policy with the lightweight start verifier.
+fingerprint = launch_check.fingerprint
+code_inputs = launch_check.code_inputs
+config_inputs = launch_check.config_inputs
+validate_checkout = sc.validate_checkout
 
 
 def safe_tree(root, *, nested=False):
@@ -77,37 +50,6 @@ def safe_tree(root, *, nested=False):
             if stat.S_ISDIR(s.st_mode):
                 safe_tree(Path(entry.path), nested=True)
 
-
-def code_inputs():
-    return [(ROOT / p, False, None) for p in
-            ('scheduler/daemon.py', 'scheduler/configuration.py',
-             'scheduler/config-snapshot.py', 'lib/config.py')]
-
-
-def config_inputs():
-    return [(sc.JOBS, False, None), (sc.SETTINGS, False, None),
-            *((sc.LOCAL / name, True, 0o600) for name in
-              ('scheduler.conf', 'scheduler-groups.conf', 'jobs.local.conf')),
-            (sc.IDENTITY, False, 0o600), (PUBLIC / 'device-id', False, None),
-            (SYNC, True, 0o600), (PUBLIC / 'branch', False, None),
-            (PUBLIC / 'revision', False, None), (ROOT / '.git/HEAD', False, None),
-            (READY, False, 0o600)]
-
-
-def validate_checkout():
-    branch = cfg.launcher_branch(SYNC)
-    public = cfg.read_secure(PUBLIC / 'branch')[0].strip()
-    revision = cfg.read_secure(PUBLIC / 'revision')[0].strip()
-    head = cfg.read_secure(ROOT / '.git/HEAD')[0].strip()
-    ready = cfg.read_secure(READY, mode=0o600, gid=0)[0].strip()
-    if (branch != public or head != 'ref: refs/heads/' + branch or
-            not re.fullmatch(r'[0-9a-f]{40,64}', revision) or
-            ready != branch + ' ' + revision):
-        raise ValueError('Checkout not ready')
-    identity = cfg.read_secure(sc.IDENTITY, mode=0o600, gid=0)[0].strip()
-    sc.device_delay_factor(identity)
-    if identity != cfg.read_secure(PUBLIC / 'device-id')[0].strip():
-        raise ValueError('Device identity mismatch')
 
 
 class PlanCache:
@@ -212,7 +154,7 @@ def safe_script(script):
     cfg.check_regular(path.lstat())
 
 
-def launch(job, script, plan, slot, due):
+def launch(job, script, plan, slot, due, validated=None):
     values = plan['jobs']
     get = lambda key: values[job + '.' + key]
     safe_script(script)
@@ -225,6 +167,12 @@ def launch(job, script, plan, slot, due):
             str(due), plan['launch_tokens'][job], str(slot), str(uuid.uuid4()),
             'true' if get('run_telemetry').lower() in BOOL_TRUE else 'false',
             get('expected_duration_s')]
+    if validated is not None:
+        checked, code, config = validated
+        args.append(launch_check.make_proof(
+            job, plan['launch_tokens'][job],
+            values.get('monitoring-system.failed_units', 'null'),
+            checked, code, config))
     # Separate transient unit; it retains the runner's shared repository lock,
     # per-job lock, start-time revalidation and independent timeout.
     return subprocess.run(args, check=False, timeout=15).returncode == 0
@@ -248,7 +196,7 @@ def pending_slot(schedule, source, offset, delay, now_min, last, last_slot, pend
     return None
 
 
-def dispatch(plan, definitions, now):
+def dispatch(plan, definitions, now, validated=None):
     minute = now - now % 60
     prev = read_numbers(STATE / 'last-dispatch', 1)
     last = prev[0] if prev else minute - 60
@@ -276,7 +224,7 @@ def dispatch(plan, definitions, now):
             if due > now:
                 next_wake = min(next_wake, due)
                 continue
-            if launch(job, script, plan, slot, due):
+            if launch(job, script, plan, slot, due, validated):
                 write_state(path / 'last-scheduled', slot)
                 write_state(path / 'last-launch', now)
                 (path / 'pending').unlink(missing_ok=True)
@@ -348,7 +296,7 @@ def main():
                     raise
                 if (BOOTSTRAP / 'framework-events/scheduler-runtime.active').is_file():
                     report('recovery')
-                wake = dispatch(plan, definitions, now)
+                wake = dispatch(plan, definitions, now, (cache.checked, code, cache.stamp))
                 # The snapshot helper runs only once per minute and only on
                 # actual due buckets (including retries); no work before jobs.
                 if snapshot_child is not None and snapshot_child.poll() is not None:
