@@ -39,17 +39,30 @@ _mqtt_git_branch() {
 _mqtt_loaded=0
 mqtt_load_config() {
     (( _mqtt_loaded == 1 )) && return 0
-    local values key value
-    local config_gid
-    config_gid=$(getent group server-tools | cut -d: -f3) || return 1
+    local values group_entry config_gid
+    local -a fields
+    group_entry=$(getent group server-tools) || return 1
+    IFS=: read -r _ _ config_gid _ <<< "$group_entry" || return 1
     [[ "$config_gid" =~ ^[0-9]+$ ]] || return 1
-    values=$(/usr/bin/python3 -I -B "$_mqtt_repo/lib/config.py" read-credentials \
+    values=$(/usr/bin/python3 -I -B -S "$_mqtt_repo/lib/config.py" read-credentials \
         --defaults "$_mqtt_repo/config/mqtt.env.example" \
         --local "$SERVER_TOOLS_MQTT_CONFIG" --gid "$config_gid" --mode 640) || return 1
-    for key in MQTT_HOST MQTT_PORT MQTT_USER MQTT_PASSWORD MQTT_NEW_ENABLED; do
-        value=$(jq -er --arg key "$key" '.[$key] | strings' <<< "$values") || return 1
-        printf -v "$key" '%s' "$value"
-    done
+    # The secure config parser supplies literal strings. A single projection
+    # preserves empty values, spaces, tabs and shell metacharacters without eval.
+    # Reject line delimiters and NUL before using line-oriented Bash reads.
+    # The sentinel prevents command substitution stripping a final empty field.
+    values=$(jq -ers '
+        if length == 1 then .[0] else error("Invalid MQTT configuration") end
+        | [.MQTT_HOST, .MQTT_PORT, .MQTT_USER, .MQTT_PASSWORD, .MQTT_NEW_ENABLED]
+        | if all(.[]; if type == "string" then
+                          (explode | all(.[]; . != 0 and . != 10 and . != 13))
+                      else false end)
+          then .[], "END"
+          else error("Invalid MQTT configuration fields") end' <<< "$values") || return 1
+    mapfile -t fields <<< "$values"
+    [[ ${#fields[@]} == 6 && ${fields[5]} == END ]] || return 1
+    MQTT_HOST=${fields[0]} MQTT_PORT=${fields[1]} MQTT_USER=${fields[2]}
+    MQTT_PASSWORD=${fields[3]} MQTT_NEW_ENABLED=${fields[4]}
     [[ "$MQTT_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( MQTT_PORT <= 65535 )) || {
         echo 'server-tools mqtt: CONFIG_INVALID_VALUE MQTT_PORT' >&2; return 1;
     }
@@ -78,26 +91,58 @@ _mqtt_pub() {
 }
 
 _mqtt_primary_ip() {
-    hostname -I 2>/dev/null | awk '{print $1}'
+    local addresses first
+    addresses=$(hostname -I 2>/dev/null) || return 1
+    IFS=$' \t' read -r first _ <<< "$addresses"
+    printf '%s\n' "$first"
 }
 
 _mqtt_primary_mac() {
-    local iface
-    iface=$(ip route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
-    [[ -n "$iface" && -r "/sys/class/net/$iface/address" ]] && cat "/sys/class/net/$iface/address" || true
+    local routes iface mac i
+    local -a fields
+    routes=$(ip route show default 2>/dev/null) || return 0
+    IFS=$' \t' read -r -a fields <<< "$routes"
+    for ((i=0; i+1<${#fields[@]}; i++)); do
+        if [[ ${fields[i]} == dev ]]; then
+            iface=${fields[i+1]}
+            if [[ -n "$iface" && -r "/sys/class/net/$iface/address" ]]; then
+                IFS= read -r mac < "/sys/class/net/$iface/address" && printf '%s\n' "$mac"
+            fi
+            return 0
+        fi
+    done
+    return 0
 }
 
 # Cache only static system fields for high-volume producers. Event timestamps
 # and identifiers are generated separately for every event.
 mqtt_system_snapshot() {
-    local ip mac os
+    local ip mac os='' key value rest host fqdn kernel='' arch='' kernel_arch
     ip=$(_mqtt_primary_ip) || ip=""
     mac=$(_mqtt_primary_mac) || mac=""
-    os=$(awk -F= '$1=="PRETTY_NAME" {gsub(/^"|"$/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)
-    jq -cn --arg hostname "$(hostname)" \
-        --arg fqdn "$(hostname -f 2>/dev/null || hostname)" \
+    # Read as data (never source os-release), matching the old first-field
+    # extraction and quote stripping.
+    if [[ -r /etc/os-release ]]; then
+        while IFS='=' read -r key value rest || [[ -n "$key" ]]; do
+            if [[ "$key" == PRETTY_NAME ]]; then
+                os=${value#\"}
+                os=${os%\"}
+                break
+            fi
+        done < /etc/os-release
+    fi
+    host=$(hostname) || host=""
+    fqdn=$(hostname -f 2>/dev/null) || fqdn=$host
+    # uname -rm emits release, then machine. Split at the final space.
+    kernel_arch=$(uname -rm) || kernel_arch=""
+    if [[ "$kernel_arch" == *' '* ]]; then
+        kernel=${kernel_arch% *}
+        arch=${kernel_arch##* }
+    fi
+    jq -cn --arg hostname "$host" \
+        --arg fqdn "$fqdn" \
         --arg user "$(id -un)" --arg ip "$ip" --arg mac "$mac" \
-        --arg os "$os" --arg kernel "$(uname -r)" --arg arch "$(uname -m)" \
+        --arg os "$os" --arg kernel "$kernel" --arg arch "$arch" \
         '{hostname:$hostname,fqdn:$fqdn,user:$user,ip:(if $ip=="" then null else $ip end),mac:(if $mac=="" then null else $mac end),os:(if $os=="" then null else $os end),kernel:$kernel,arch:$arch}'
 }
 
@@ -186,17 +231,13 @@ _mqtt_db_filter='
 # Adding a field to details alone does not add a field to db.
 mqtt_build_event() {
     local category=$1 service=$2 message=$3 exit_code=$4
-    local details_json=$5 system_json ts_utc ts_local event_id hostname_short git_branch device_id
+    local details_json=$5 system_json ts_utc ts_local clock stamp epoch timezone_offset git_branch device_id
     case "$category" in critical|error|warning|success|heartbeat|info|unknown|debug) ;; *) return 1 ;; esac
     [[ "$service" =~ ^[a-z][a-z0-9-]{0,62}$ ]] || return 1
     [[ "$exit_code" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
     system_json=${MQTT_STATIC_SYSTEM:-}
     if [[ -z "$system_json" ]]; then
         system_json=$(mqtt_system_snapshot) || return 1
-    fi
-    hostname_short=${MQTT_STATIC_HOSTNAME:-}
-    if [[ -z "$hostname_short" ]]; then
-        hostname_short=$(jq -er '.hostname' <<< "$system_json") || return 1
     fi
     git_branch=$(_mqtt_git_branch) || git_branch=""
     # Framework diagnostics can occur before initialization or on ID failure.
@@ -208,18 +249,34 @@ mqtt_build_event() {
         fi
         device_id=""
     fi
-    ts_utc=$(date -u --iso-8601=seconds) || return 1
-    ts_local=$(date --iso-8601=seconds)
-    event_id="${hostname_short}-$(date +%s%N)-${BASHPID}-$RANDOM"
+    # Capture local time and the nanosecond event-id component from the same
+    # clock reading. Convert that exact epoch to UTC with Bash's time formatter.
+    clock=$(date '+%s%N %Y-%m-%dT%H:%M:%S%:z') || return 1
+    IFS=' ' read -r stamp ts_local <<< "$clock" || return 1
+    [[ "$stamp" =~ ^-?[0-9]{10,}$ && "$ts_local" =~ [+-][0-9]{2}:[0-9]{2}$ ]] || return 1
+    epoch=${stamp:0:-9}
+    timezone_offset=${ts_local: -6}
+    # Bash reserves -1 and -2 for special times; retain exact conversion for
+    # those exceptional (pre-epoch) clock values as well.
+    if [[ "$epoch" == -1 || "$epoch" == -2 ]]; then
+        ts_utc=$(date -u -d "@$epoch" --iso-8601=seconds) || return 1
+    else
+        TZ=UTC0 printf -v ts_utc '%(%Y-%m-%dT%H:%M:%S)T' "$epoch" || return 1
+        ts_utc+=+00:00
+    fi
     jq -ces --argjson system "$system_json" \
-        --arg event_id "$event_id" --arg git_branch "$git_branch" --arg device_id "$device_id" --arg timestamp_utc "$ts_utc" \
-        --arg timestamp_local "$ts_local" --arg timezone_offset "$(date +%:z)" \
+        --arg hostname_short "${MQTT_STATIC_HOSTNAME:-}" --arg event_suffix "$stamp-${BASHPID}-$RANDOM" \
+        --arg git_branch "$git_branch" --arg device_id "$device_id" --arg timestamp_utc "$ts_utc" \
+        --arg timestamp_local "$ts_local" --arg timezone_offset "$timezone_offset" \
         --arg service "$service" --arg category "$category" --arg message "$message" \
         --argjson exit_code "$exit_code" --arg job_id "${SERVER_TOOLS_JOB_ID:-}" \
         --arg run_id "${SERVER_TOOLS_RUN_ID:-}" --arg scheduled_at "${SERVER_TOOLS_SCHEDULED_AT:-}" "$_mqtt_db_filter"'
         if length != 1 then error("details must be a single object") else .[0] end | . as $details |
         if ($details | type) != "object" then error("details must be an object") else
-        {schema_version:2,event_id:$event_id,
+        (if $hostname_short != "" then $hostname_short
+         elif ($system.hostname | type) == "string" then $system.hostname
+         else error("Invalid event hostname") end) as $hostname
+        | {schema_version:2,event_id:($hostname + "-" + $event_suffix),
          system:($system + {device_id:(if $device_id=="" then null else $device_id end),git_branch:(if $git_branch=="" then null else $git_branch end),timestamp_utc:$timestamp_utc,timestamp_local:$timestamp_local,timezone_offset:$timezone_offset}),
          service:{name:$service},
          details:($details + {category:$category,message:$message,exit_code:$exit_code})}
@@ -249,21 +306,30 @@ mqtt_publish_prepared() {
     _mqtt_bool_true "$MQTT_NEW_ENABLED" || return 1
     _mqtt_configured_host "$MQTT_HOST" || return 1
     local payload=$1 topic parts service category fqdn db_version
-    parts=$(jq -er 'select(.schema_version == 2 and (.db | type) == "object") |
-        [.service.name, .details.category, .system.fqdn] |
-        select(all(.[]; type == "string" and length > 0)) | @tsv' <<< "$payload") || return 1
-    IFS=$'\t' read -r service category fqdn <<< "$parts" || return 1
+    # Extract the validated topic fields, check the DB version and validate
+    # the event in one pass. Only V1 is reprojected; V2/V3 retain their
+    # original bytes (including timestamps, identifiers and unknown fields).
+    parts=$(jq -ers "$_mqtt_db_filter"'
+        if length != 1 then error("Expected one prepared event") else .[0] end
+        | select(.schema_version == 2 and (.db | type) == "object")
+        | [.service.name, .details.category, .system.fqdn] as $parts
+        # NUL cannot be carried in a Bash variable; reject it before @tsv.
+        | select(all($parts[]; if type == "string" then
+                                  length > 0 and (explode | all(.[]; . != 0))
+                              else false end))
+        | (if .db.db_version == 3 then 3
+           elif .db.db_version == 2 then 2
+           elif .db.db_schema_version == 1 then 1
+           else error("unsupported DB version") end) as $version
+        | (if $version == 1 then project_db(2) | require_event_time
+           elif $version == 3 then require_event_time | require_v3
+           else require_event_time end) as $validated
+        | ([$version] + $parts | @tsv),
+          (if $version == 1 then $validated | tojson else empty end)' <<< "$payload") || return 1
+    IFS=$'\t' read -r db_version service category fqdn <<< "$parts" || return 1
     topic=$(mqtt_topic "$service" "$category" "$fqdn") || return 1
-    db_version=$(jq -er 'if .db.db_version == 3 then 3 elif .db.db_version == 2 then 2 elif .db.db_schema_version == 1 then 1 else error("unsupported DB version") end' <<< "$payload") || return 1
-    # Migrate old queued events from the original envelope, not from current
-    # host state; preserve original ID, timestamps and any unknown metadata.
     if [[ "$db_version" == 1 ]]; then
-        payload=$(jq -ce "$_mqtt_db_filter"'project_db(2) | require_event_time' <<< "$payload") || return 1
-    elif [[ "$db_version" == 3 ]]; then
-        jq -e "$_mqtt_db_filter"'require_event_time | require_v3 | true' <<< "$payload" >/dev/null || return 1
-    else
-        # Reject malformed prepared V2 events without changing their timestamp.
-        jq -e "$_mqtt_db_filter"'require_event_time | true' <<< "$payload" >/dev/null || return 1
+        payload=${parts#*$'\n'}
     fi
     _mqtt_pub "$MQTT_HOST" "$MQTT_PORT" "$MQTT_USER" "$MQTT_PASSWORD" 1 "$topic" "$payload"
 }

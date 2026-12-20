@@ -23,6 +23,84 @@ if _mqtt_read_branch_file "$branch_file" >/dev/null; then exit 1; fi
 # Use a predictable branch for contract checks independent of CI checkout.
 _mqtt_git_branch() { printf '%s\n' testing; }
 _mqtt_device_id() { printf '%s\n' 12345678-1234-4234-8234-123456789abc; }
+# Exercise the real credential projection with synthetic output from the
+# secure parser. No production config, account lookup or broker access.
+(
+    getent() {
+        [[ "$*" == "group server-tools" ]] || return 1
+        printf '%s\n' 'server-tools:x:621:'
+    }
+    function /usr/bin/python3() {
+        [[ "$1" == -I && "$2" == -B && "$3" == -S &&
+           "$4" == "$repo/lib/config.py" && "$5" == read-credentials ]] || return 1
+        [[ "${10}" == --gid && "${11}" == 621 && "${12}" == --mode && "${13}" == 640 ]] || return 1
+        printf '%s\n' "$fixture"
+    }
+    password=$'  literal $dollar \t "quote" \\backslash ; $(not-executed)  '
+    good=$(jq -cn --arg password "$password" '{MQTT_HOST:"example.invalid",MQTT_PORT:"1883",
+         MQTT_USER:"",MQTT_PASSWORD:$password,MQTT_NEW_ENABLED:"YES"}')
+    fixture=$good
+    mqtt_load_config
+    [[ "$MQTT_HOST" == example.invalid && "$MQTT_PORT" == 1883 &&
+       -z "$MQTT_USER" && "$MQTT_PASSWORD" == "$password" && "$MQTT_NEW_ENABLED" == YES ]]
+    # Existing process-local cache must still avoid rereading credentials.
+    fixture='invalid'
+    mqtt_load_config
+    [[ "$MQTT_PASSWORD" == "$password" ]]
+    _mqtt_loaded=0
+    fixture=$(jq -c '.MQTT_PASSWORD = "" | .MQTT_USER = " user "' <<< "$good")
+    mqtt_load_config
+    [[ -z "$MQTT_PASSWORD" && "$MQTT_USER" == " user " ]]
+    for mutation in 'del(.MQTT_HOST)' '.MQTT_PASSWORD = null' '.MQTT_USER = 7' \
+        '.MQTT_PASSWORD = "row\nshift"' '.MQTT_PASSWORD = "row\rshift"' \
+        '.MQTT_PASSWORD = "nul\u0000byte"' '.MQTT_PORT = "65536"' \
+        '.MQTT_NEW_ENABLED = ""' '.MQTT_NEW_ENABLED = "invalid"'; do
+        _mqtt_loaded=0
+        fixture=$(jq -c "$mutation" <<< "$good")
+        if mqtt_load_config >/dev/null 2>&1; then
+            echo 'Invalid credentials accepted' >&2
+            exit 1
+        fi
+        [[ "$_mqtt_loaded" == 0 ]]
+    done
+    _mqtt_loaded=0
+    fixture="$good"$'\n'"$good"
+    if mqtt_load_config >/dev/null 2>&1; then exit 1; fi
+    getent() { return 1; }
+    fixture=$good
+    if mqtt_load_config >/dev/null 2>&1; then exit 1; fi
+)
+echo 'OK batched credential projection (literal values, empty fields, invalid inputs)'
+# Check the actual snapshot helper without network queries.
+(
+    hostname() {
+        case "${1:-}" in
+            -I) printf '%s\n' ' 192.0.2.10 2001:db8::1 ' ;;
+            -f) return 1 ;;
+            '') printf '%s\n' test-host ;;
+            *) return 1 ;;
+        esac
+    }
+    ip() { printf '%s\n' 'default via 192.0.2.1 dev lo' 'default dev unexpected'; }
+    uname() { [[ "$*" == -rm ]] && printf '%s\n' '6.1.0 x86_64'; }
+    id() { [[ "$*" == -un ]] && printf '%s\n' server-tools; }
+    snapshot=$(mqtt_system_snapshot)
+    expected_os=$(awk -F= '$1=="PRETTY_NAME" {gsub(/^"|"$/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)
+    expected_mac=''
+    [[ ! -r /sys/class/net/lo/address ]] || IFS= read -r expected_mac < /sys/class/net/lo/address
+    jq -e --arg os "$expected_os" --arg mac "$expected_mac" '
+        .hostname == "test-host" and .fqdn == "test-host" and .ip == "192.0.2.10"
+        and .kernel == "6.1.0" and .arch == "x86_64" and .user == "server-tools"
+        and .os == (if $os == "" then null else $os end)
+        and .mac == (if $mac == "" then null else $mac end)' <<< "$snapshot" >/dev/null
+    hostname() {
+        case "${1:-}" in -I) return 1 ;; -f) printf '%s\n' test.local ;; *) printf '%s\n' test-host ;; esac
+    }
+    ip() { :; }
+    snapshot=$(mqtt_system_snapshot)
+    jq -e '.fqdn == "test.local" and .ip == null and .mac == null' <<< "$snapshot" >/dev/null
+)
+echo 'OK live snapshot field extraction (mocked network commands)'
 # Avoid reading production credentials or performing any network operation.
 _mqtt_loaded=1
 MQTT_HOST=example.invalid MQTT_PORT=1883 MQTT_USER='' MQTT_PASSWORD='' MQTT_NEW_ENABLED=true
@@ -145,6 +223,14 @@ _mqtt_pub() {
       '(. | del(.db)) == ($old | del(.db)) and .db == ($expected.db | del(.device_id) | .db_version = 2)' <<< "$7" >/dev/null
 }
 mqtt_publish_prepared "$legacy"
+# V3 replay preserves formatting as well as event content; large data stays on stdin.
+(
+    pretty=$(jq . <<< "$payload")$'\n\n'
+    _mqtt_pub() { [[ "$7" == "$pretty" ]]; }
+    mqtt_publish_prepared "$pretty"
+    _mqtt_pub() { [[ "$7" == "$large_payload" && "$6" == home/device/server-tools/pv-forecast/info/test.local ]]; }
+    mqtt_publish_prepared "$large_payload"
+)
 # Old prepared V2 events retain the original envelope and DB encoding.
 old_v2=$(jq -c 'del(.system.device_id,.db.device_id) | .db.db_version = 2' <<< "$payload")
 _mqtt_pub() { [[ "$7" == "$old_v2" ]]; }
@@ -162,6 +248,14 @@ _mqtt_pub() { echo 'Unexpected publish' >&2; return 0; }
 if mqtt_publish_prepared "$(jq -c '.service.name = "bad/service"' <<< "$payload")"; then exit 1; fi
 if mqtt_publish_prepared "$(jq -c '.system.fqdn = null' <<< "$payload")"; then exit 1; fi
 if mqtt_publish_prepared "$(jq -c '.db.db_version = 999' <<< "$payload")"; then exit 1; fi
+(
+    _mqtt_pub() { echo 'Unexpected publish' >&2; return 0; }
+    for malformed in "$payload"$'\n'"$payload" \
+        "$(jq -c '.service.name = "heart\u0000beat"' <<< "$payload")" \
+        "$(jq -c '.system.fqdn = "test.local\nother"' <<< "$payload")"; do
+        if mqtt_publish_prepared "$malformed" >/dev/null 2>&1; then exit 1; fi
+    done
+)
 # Invalid timestamps must never reach the publisher, including old queue
 # events projected onto the new contract. Count attempts to catch bypasses.
 publish_attempts=0
@@ -204,17 +298,38 @@ for timestamp in '2000-02-29T12:34:56Z' '2024-02-29T00:00:00+00:00'; do
 done
 # Creation itself must fail closed (also used by the direct Pi-hole publisher).
 (
-    date() {
-        if [[ "$*" == "-u --iso-8601=seconds" ]]; then
-            printf '%s\n' '2026-02-30T00:00:00+00:00'
-        else
-            command date "$@"
-        fi
-    }
+    date() { printf '%s\n' 'invalid-clock'; }
     if mqtt_build_event info pihole-dns2mqtt Test 0 '{}' >/dev/null 2>&1; then exit 1; fi
     date() { return 1; }
     if mqtt_build_event info heartbeat Test 0 '{}' >/dev/null 2>&1; then exit 1; fi
 )
+# UTC, local time, offset and nanosecond event ID all describe one instant,
+# including non-whole-hour zones and the Europe/Berlin DST transition.
+(
+    unset MQTT_STATIC_HOSTNAME
+    date() {
+        [[ "$*" == '+%s%N %Y-%m-%dT%H:%M:%S%:z' ]] || return 1
+        command date -d "@$fixed.123456789" "$@"
+    }
+    for TZ in UTC Europe/Berlin Asia/Kathmandu; do
+        export TZ
+        for fixed in 1774745999 1774746000 1792893599 1792893600; do
+            expected_utc=$(command date -u -d "@$fixed" --iso-8601=seconds)
+            expected_local=$(command date -d "@$fixed" --iso-8601=seconds)
+            expected_offset=${expected_local: -6}
+            event=$(mqtt_build_event heartbeat heartbeat Test 0 '{}')
+            jq -e --arg utc "$expected_utc" --arg local "$expected_local" \
+                --arg offset "$expected_offset" --arg prefix "test-${fixed}123456789-" '
+                .system.timestamp_utc == $utc and .db.time == $utc and
+                .system.timestamp_local == $local and .system.timezone_offset == $offset and
+                .db.timezone_offset == $offset and (.event_id | startswith($prefix))' <<< "$event" >/dev/null
+        done
+    done
+    MQTT_STATIC_HOSTNAME=explicit-name
+    event=$(mqtt_build_event heartbeat heartbeat Test 0 '{}')
+    jq -e '.event_id | startswith("explicit-name-")' <<< "$event" >/dev/null
+)
+echo 'OK one clock reading and consistent timestamps across time zones'
 _mqtt_git_branch() { return 1; }
 payload=$(mqtt_build_event info heartbeat Test 0 '{}')
 jq -e '.system.git_branch == null and .db.git_branch == null and (.system | has("git_branch")) and (.db | has("git_branch"))' <<< "$payload" >/dev/null
