@@ -28,7 +28,7 @@ SSH funktioniert für Public und Private. HTTPS funktioniert nur bei anonym erre
 
 Der private Schlüssel liegt unter /etc/server-tools/credentials/github.key (root:root, 600). Nur github.key.pub an GitHub übertragen. Der GitHub-Hostschlüssel wird fest hinterlegt; unbekannte oder geänderte Hostschlüssel werden nicht akzeptiert. Bei legitimer Rotation muss github_known_hosts nach Prüfung lokal aktualisiert werden.
 
-Die Installation richtet Grundpakete, Systembenutzer, Verzeichnisse, Checkout, Launcher und Cron ein.
+Die Installation richtet Grundpakete, Systembenutzer, Verzeichnisse, Checkout, Launcher und die systemd-Ausführungsinfrastruktur ein.
 
 MQTT-Zugangsdaten anschließend lokal bearbeiten:
 
@@ -42,7 +42,7 @@ Status und manueller Sync:
 bash /opt/server-tools/bootstrap/manage-server-tools.sh status
 bash /opt/server-tools/bootstrap/manage-server-tools.sh sync
 bash /opt/server-tools/bootstrap/manage-server-tools.sh launcher-update
-cat /etc/cron.d/server-tools
+systemctl status server-tools-scheduler.service server-tools-maintenance.timer --no-pager
 tail -n 50 /var/log/server-tools/launcher.log
 ```
 
@@ -53,14 +53,32 @@ tail -n 50 /var/log/server-tools/launcher.log
 - dispatch.sh: zentral aktualisierbarer Einstiegspunkt.
 - sync-env.py: allgemeiner Abgleich aller `config/*.env.example` mit den lokalen Credential-Dateien, atomar und mit root-only Backup bei Änderungen.
 - setup-mqtt-env.sh: kompatibler manueller Einstieg für den Abgleich von mqtt.env (Python 3 erforderlich).
-- apply-permissions.sh / apply-permissions.py: prüfen die endgültige Least-Privilege-Richtlinie bei jedem Dispatch und korrigieren nur Abweichungen.
+- apply-permissions.sh / apply-permissions.py: prüfen die endgültige Least-Privilege-Richtlinie bei jedem vollständigen Bootstrap-Abgleich und korrigieren nur Abweichungen.
 - maintenance.py: entscheidet anhand von Dateimetadaten über die Fälligkeit des vollständigen Bootstrap-Abgleichs.
 
-Der Launcher wird nicht automatisch selbst aktualisiert. GitHub und der Repository-Schreibzugriff sind bewusst Vertrauensinstanzen; keine manuelle Commit-Signatur erforderlich. Vor der ersten Aktualisierung auf diese Version den bestehenden Checkout und seine Eltern auf Root-Eigentum und fehlende Gruppen-/Fremdschreibrechte prüfen. Nach einer Änderung des versionierten Launchers erfolgt die bewusste Aktualisierung mit `manage-server-tools.sh launcher-update`. Der Dispatcher ergänzt fehlende Scheduler-Gruppen auskommentiert mit deaktiviertem Default, gleicht Credential-Vorlagen als Daten ab, erzwingt die Berechtigungsrichtlinie und ruft den zentralen Scheduler auf. Logrotation und gemeinsamer Konfigurationsabgleich sind implementiert.
+Der Launcher wird nicht automatisch selbst aktualisiert. GitHub und der Repository-Schreibzugriff sind bewusst Vertrauensinstanzen; keine manuelle Commit-Signatur erforderlich. Vor der ersten Aktualisierung auf diese Version den bestehenden Checkout und seine Eltern auf Root-Eigentum und fehlende Gruppen-/Fremdschreibrechte prüfen. Nach einer Änderung des versionierten Launchers erfolgt die bewusste Aktualisierung mit `manage-server-tools.sh launcher-update`. Der Dispatcher ergänzt fehlende Scheduler-Gruppen auskommentiert mit deaktiviertem Default, gleicht Credential-Vorlagen als Daten ab, erzwingt die Berechtigungsrichtlinie und richtet die verwalteten systemd-Units ein. Logrotation und gemeinsamer Konfigurationsabgleich sind implementiert.
 
-### Bedarfsgesteuerter Bootstrap (Entscheidung 2026-12-19)
+### Dauerhafter Scheduler und getrennte Wartung (Entscheidung 2026-12-20)
 
-Jeder minütliche Dispatch prüft weiterhin die Berechtigungen und Geräteidentität, veröffentlicht die Checkout-Metadaten bei Abweichung und startet den Scheduler mit der aktuell wirksamen Konfiguration. Die Paketprüfung, Logrotate-Einrichtung und Konfigurationspflege laufen beim ersten Dispatch, bei geänderter Revision oder verwalteten Dateien, nach fehlgeschlagenem Abgleich und mindestens stündlich. Ein erfolgreicher Abgleich wird nur gespeichert, wenn sich die Metadaten währenddessen nicht geändert haben; nach automatischer Dateierstellung oder -änderung folgt daher ein weiterer Abgleich. Der flüchtige State unter `/run/server-tools/locks/bootstrap-maintenance.json` enthält nur einen Metadaten-Fingerprint und Prüfzeitpunkt. Fehlender oder nicht nutzbarer State führt zum vollständigen Abgleich. Die unabhängigen Launcher-Sicherheitsprüfungen und Sperren bleiben aktiv; ohne aktive Framework-Störung entfallen zusätzliche Prüfungen, die ausschließlich zur Recovery-Meldung dienten. Ein aktualisierter installierter Launcher erfordert weiterhin `launcher-update`.
+Der minütliche Cron-Scheduler wird durch `server-tools-scheduler.service` ersetzt. Der eigenständige `server-tools-maintenance.timer` ist beim Boot aktiv und prüft minütlich (Sekunde 05) über den installierten Launcher die nächste Fälligkeit. Der flüchtige root-only State `/run/server-tools/locks/maintenance-next` enthält Prüfzeit, nächste Fälligkeit und Metadaten der Sync-Konfiguration, Launcher-Dateien, Checkout-/Sync-Metadaten und verwalteten Units. Fehlende, geänderte oder nicht vertrauenswürdige Metadaten, abgelaufene Fälligkeit oder Fehler erzwingen den normalen Launcher-Pfad. Git-Sync und vollständige Bootstrap-Wartung werden nach wirksamem Sync-/Retry-Intervall, mindestens stündlich beziehungsweise bei Änderung der Sync-Konfiguration geprüft. Andere Bootstrap-Pflege kann bis zum nächsten vollständigen Lauf warten. Lokale Scheduler-Overrides werden unabhängig davon vor der Planung und Job-Fälligkeit geprüft.
+
+Vor einem Git-Checkout-Wechsel hält der Launcher die exklusive Repository-Sperre und stoppt den Scheduler-Dienst. Ein fehlgeschlagener Fetch vor Checkout-Mutation lässt den Dienst unverändert. Ein unvollständiger Checkout sperrt Dispatch und Job-Start. Nach erfolgreicher Berechtigungs-, Identitäts- und Metadatenprüfung veröffentlicht der Dispatcher die flüchtige Startfreigabe. Der Scheduler startet über den installierten, unabhängigen Launcher, der den Checkout vor Import von Python-Code prüft. Systemd startet den Dienst nach Abstürzen neu. Nur der Wartungstimer ist für Boot aktiviert; er startet den Scheduler nach validiertem Bootstrap. Die verwalteten früheren Cron-Zeilen werden entfernt, andere Cron-Jobs und Cron selbst bleiben unangetastet.
+
+#### Migration und Rückkehr zu älterem Release
+
+Ein bestehender Launcher kann die neue Version abholen, aber die neue Unit noch nicht betreiben. Der erste Sync kann daher mit `launcher-update required` enden. Nach Prüfung des ausgecheckten Branches und der Revision:
+
+```bash
+bash /opt/server-tools/bootstrap/manage-server-tools.sh launcher-update
+bash /opt/server-tools/bootstrap/manage-server-tools.sh sync
+systemctl status server-tools-scheduler.service server-tools-maintenance.timer --no-pager
+journalctl -u server-tools-scheduler.service -n 40 --no-pager
+```
+
+Der zweite Sync installiert und aktiviert die Units. Vorhandene lokale Job- und Sync-Konfigurationen sowie der nominale Slot-/Pending-State bleiben erhalten. Ein unbekannter Cron-Eintrag oder eine fremde Unit wird nicht überschrieben; in diesem Fall ist manuelle Prüfung erforderlich.
+
+Bei ausdrücklich gewähltem älterem Branch ohne `scheduler/daemon.py` deaktiviert der neue Launcher nach dem Sync die verwalteten Scheduler-/Wartungsunits und stellt den früheren Framework-Cron-Eintrag wieder her, bevor der alte Dispatcher startet. Anschließend den zu diesem Checkout gehörenden Launcher mit `launcher-update` übernehmen. Keine zwei aktiven Scheduler, keine automatische Release-Rückstufung. Ein manueller Sync kann bei laufenden Jobs durch die Repository-Sperre abgelehnt werden; später wiederholen.
+
 
 
 ## Sync-Konfiguration und Launcher-Aktualisierung

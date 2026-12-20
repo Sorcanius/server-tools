@@ -5,6 +5,9 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 ]] || { echo "Root required" >&2; exit 1; }
 
 repo=/opt/server-tools
+# A full bootstrap pass owns readiness. The resident scheduler waits until
+# the configuration/identity/permissions are prepared again.
+rm -f -- /run/server-tools/locks/scheduler-ready
 source "$repo/lib/framework-events.sh"
 framework_step() {
     local stage=$1 code=$2 message=$3 rc
@@ -146,4 +149,6 @@ else
     framework_recovery credentials
     framework_recovery scheduler-config
 fi
-framework_step scheduler SCHEDULER_FAILED "Scheduler failed" "$repo/scheduler/run-scheduler.sh"
+framework_step scheduler SCHEDULER_FAILED "Scheduler service setup failed" /usr/bin/bash "$repo/bootstrap/install-runtime.sh"
+# Independent jobs remain available even if optional reconciliation failed.
+if [[ ${maintenance_ok:-1} == 0 ]]; then exit 1; fi

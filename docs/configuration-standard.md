@@ -171,7 +171,7 @@ Tests: `python3 -B tests/config.py`, anschließend auf dem Zielgerät nach expli
 
 ### Scheduler
 
-Die Gruppen und Job-Overrides werden aus config/jobs.conf abgeleitet und durch lib/config.py gepflegt. Gruppen bleiben standardmäßig deaktiviert. Der Scheduler liest die effektiven Werte als JSON aus der gemeinsamen Bibliothek; bestehende aktive Freigaben bleiben erhalten. Ungültige bekannte Overrides führen zum Abbruch des Scheduler-Laufs. Die Cron-Auswertung bleibt beim Scheduler.
+Die Gruppen und Job-Overrides werden aus config/jobs.conf abgeleitet und durch lib/config.py gepflegt. Gruppen bleiben standardmäßig deaktiviert. Der dauerhafte Scheduler übernimmt die effektiven Werte aus der gemeinsamen Bibliothek und hält den validierten Plan bis zu einer Metadatenänderung oder der stündlichen Vollprüfung im Speicher; bestehende aktive Freigaben bleiben erhalten. Ungültige bekannte Overrides führen zum Abbruch des Scheduler-Laufs. Die Cron-Auswertung bleibt beim Scheduler.
 
 Für `monitoring` gelten seit Entscheidung 2026-12-18 die Werte `disabled`, `enabled`, `lxc`, `proxmox`. Die zentrale Profilauflösung setzt Jobdefaults vor expliziten lokalen Job-Overrides; die deaktivierte Gruppe bleibt die übergeordnete Sperre. Der alte Gruppenschlüssel `proxmox` entfällt ohne automatische Übertragung; der reguläre Abgleich kennzeichnet ihn gemäß Punkt 4. Siehe [Monitoring](monitoring.md).
 

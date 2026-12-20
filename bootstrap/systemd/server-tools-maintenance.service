@@ -1,0 +1,15 @@
+# Managed by server-tools.
+[Unit]
+Description=Server Tools synchronization and bootstrap maintenance
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/
+ExecStart=/usr/local/sbin/server-tools-launcher --maintenance
+TimeoutStartSec=infinity
+UMask=0077
+StandardOutput=append:/var/log/server-tools/launcher.log
+StandardError=inherit
+CPUAccounting=yes

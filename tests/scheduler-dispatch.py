@@ -1,7 +1,5 @@
 #!/usr/bin/python3
-"""Exercise the actual scheduler's row extraction and local cron matching offline."""
-import importlib.util
-import json
+"""Exercise the resident scheduler and the shared runner offline."""
 from pathlib import Path
 import subprocess
 import sys
@@ -10,15 +8,14 @@ import unittest
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = (ROOT / 'scheduler/run-scheduler.sh').read_text()
-ROWS = SCRIPT[SCRIPT.index('job_rows='):SCRIPT.index('cron_atom_match()')]
-CRON = SCRIPT[SCRIPT.index('cron_atom_match()'):SCRIPT.index('launch_job()')]
 RUNNER = (ROOT / 'scheduler/run-job.sh').read_text()
 PATH_CHECK = RUNNER[RUNNER.index('safe_job_path()'):RUNNER.index('safe_job_path "$script" || exit 2')]
-spec = importlib.util.spec_from_file_location('scheduler_configuration', ROOT / 'scheduler/configuration.py')
-sc = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sc)
-
+sys.path.insert(0, str(ROOT / 'scheduler'))
+import daemon as scheduler
+from unittest.mock import patch
+import os
+import time
+sc = scheduler.sc
 
 def shell(body, *args, data=''):
     return subprocess.run(['bash', '-eu', '-c', body, 'test', *args],
@@ -41,50 +38,115 @@ class DispatchTests(unittest.TestCase):
                     intervals={k[:-9]: sc.nominal_interval_seconds(v)
                                for k, v in jobs.items() if k.endswith('.schedule')})
 
-    def test_one_projection_and_enabled_jobs(self):
-        effective = self.config('base=enabled\nmonitoring=lxc',
-                                'heartbeat.schedule=*/5 * * * *\nheartbeat.random_delay=0\nmonitoring-cpu.enabled=false')
-        result = shell('configuration=$(cat)\n' + ROWS +
-                       'for job in "${!job_config[@]}"; do printf "%s|%s\\n" "$job" "${job_config[$job]}"; done',
-                       data=json.dumps(effective))
-        rows = {line.split('|')[0]: line.split('|')[1:] for line in result.splitlines()}
-        self.assertEqual(set(rows), set(effective['launch_tokens']))
-        self.assertNotIn('monitoring-cpu', rows)
-        self.assertNotIn('monitoring-smart', rows)
-        self.assertEqual(rows['heartbeat'], [
-            '*/5 * * * *', '0', '60', 'server-tools',
-            effective['launch_tokens']['heartbeat'], 'false', 'null', 'override', '300', '0'])
-        for job, row in rows.items():
-            self.assertEqual(row[4], effective['launch_tokens'][job])
-            self.assertEqual(row[7], effective['delay_plans'][job]['source'])
-            self.assertEqual(row[8], str(effective['intervals'][job] or 'null'))
-            self.assertEqual(row[9], str(effective['delay_plans'][job]['offset_s'] or 0))
+    def test_enabled_and_profile(self):
+        plan = self.config('base=enabled\nmonitoring=lxc',
+                           'heartbeat.schedule=*/5 * * * *\nheartbeat.random_delay=0\nmonitoring-cpu.enabled=false')
+        self.assertIn('heartbeat', plan['launch_tokens'])
+        self.assertNotIn('monitoring-cpu', plan['launch_tokens'])
+        self.assertNotIn('monitoring-smart', plan['launch_tokens'])
+        self.assertEqual(plan['delay_plans']['heartbeat']['source'], 'override')
+        self.assertEqual(plan['intervals']['heartbeat'], 300)
 
     def test_empty_configuration(self):
-        effective = self.config('', '')
-        out = shell('configuration=$(cat)\n' + ROWS +
-                    'printf "%s" "$job_rows"', data=json.dumps(effective))
-        self.assertEqual(out, '')
+        self.assertEqual(self.config('', '')['launch_tokens'], {})
 
-    def test_local_cron_fields(self):
-        # UTC 2026-03-29 01:30 -> Europe/Berlin 03:30 on Sunday.
-        # Also compare Bash conversion with GNU date in two time zones.
-        body = CRON + '''
-        for zone in UTC Europe/Berlin; do
-            export TZ=$zone
-            for epoch in 1774747800 1792891800 1797709200; do
-                printf -v fields '%(%M %H %d %m %w)T' "$epoch"
-                [[ "$fields" == "$(date -d "@$epoch" '+%M %H %d %m %w')" ]]
-                cron_matches '* * * * *' "$epoch"
-            done
-        done
-        export TZ=Europe/Berlin
-        cron_matches '30 3 * * 7' 1774747800
-        ! cron_matches '30 2 * * 7' 1774747800
-        '''
-        shell(body)
+    def test_cron_semantics(self):
+        old = os.environ.get('TZ')
+        try:
+            os.environ['TZ'] = 'Europe/Berlin'
+            time.tzset()
+            instant = 1774747800  # 03:30 Sunday, DST jump
+            self.assertTrue(scheduler.cron_matches('30 3 * * 7', instant))
+            self.assertTrue(scheduler.cron_matches('30 3 * * 0', instant))
+            self.assertFalse(scheduler.cron_matches('30 2 * * 7', instant))
+            self.assertTrue(scheduler.cron_matches('30 3 1 * 7', instant))
+            self.assertFalse(scheduler.cron_matches('30 3 1 * *', instant))
+            self.assertTrue(scheduler.cron_matches('0-59/5 3 * * *', instant))
+            self.assertFalse(scheduler.cron_matches('31 3 * * *', instant))
+            self.assertEqual(scheduler.latest_slot('* * * * *', instant, instant-120), instant)
+            self.assertIsNone(scheduler.latest_slot('* * * * *', instant, instant))
+        finally:
+            if old is None:
+                os.environ.pop('TZ', None)
+            else:
+                os.environ['TZ'] = old
+            time.tzset()
 
+    def test_pending_explicit_and_automatic(self):
+        slot = 1774747800
+        with patch.object(scheduler.random, 'randint', return_value=37):
+            self.assertEqual(scheduler.pending_slot('* * * * *', 'override', 0, 60,
+                                                    slot, slot-60, 0, None), (slot, slot+37))
+        self.assertEqual(scheduler.pending_slot('* * * * *', 'override', 0, 120,
+                                                slot+60, slot, 0, (slot, slot+90)),
+                         (slot, slot+90))
+        self.assertEqual(scheduler.pending_slot('* * * * *', 'auto', 77, 120,
+                                                slot+60, slot, 0, None),
+                         (slot, slot+77))
+        self.assertEqual(scheduler.pending_slot('* * * * *', 'auto', 77, 120,
+                                                slot+60, slot+60, 0, (slot, slot+77)),
+                         (slot, slot+77))
+        self.assertIsNone(scheduler.pending_slot('* * * * *', 'auto', 77, 120,
+                                                 slot+60, slot+60, slot, (slot, slot+77)))
 
+    def test_resident_cache_revalidates(self):
+        cache = scheduler.PlanCache()
+        data = ('# definitions',)
+        plan = {'launch_tokens': {}}
+        with patch.object(scheduler, 'fingerprint', return_value=('first',)) as fingerprint, \
+                patch.object(scheduler, 'validate_checkout') as validate, \
+                patch.object(sc, 'read_inputs', return_value=(data, {})) as read, \
+                patch.object(sc, 'resolve_plan', return_value=plan):
+            self.assertEqual(cache.get(0), (plan, []))
+            self.assertEqual(cache.get(60), (plan, []))
+            self.assertEqual(read.call_count, 1)
+            fingerprint.return_value = ('changed',)
+            cache.get(61)
+            self.assertEqual(read.call_count, 2)
+            cache.get(3661)
+            self.assertEqual(read.call_count, 3)
+            fingerprint.return_value = ('invalid',)
+            validate.side_effect = ValueError('bad')
+            with self.assertRaises(ValueError):
+                cache.get(3662)
+            self.assertIsNone(cache.plan)
+            validate.side_effect = None
+            fingerprint.side_effect = [('before',), ('after',)]
+            with self.assertRaises(OSError):
+                cache.get(3663)
+            self.assertIsNone(cache.plan)
+
+    def test_dispatch_at_due_no_duplicate_and_retry(self):
+        slot = 1774747800
+        plan = self.config('base=enabled', 'heartbeat.random_delay=17')
+        # Limit the test to the real heartbeat definition.
+        definitions = [row for row in sc.job_definitions((ROOT / 'config/jobs.conf').read_text())
+                       if row[0] == 'heartbeat']
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name)
+            state = {}
+            def read(file, count):
+                return state.get(file.name)
+            def write(file, *values):
+                state[file.name] = values
+                if file.name == 'pending':
+                    file.touch()
+            with patch.object(scheduler, 'STATE', path), \
+                    patch.object(scheduler, 'job_directory', return_value=path), \
+                    patch.object(scheduler, 'read_numbers', side_effect=read), \
+                    patch.object(scheduler, 'write_state', side_effect=write), \
+                    patch.object(scheduler.random, 'randint', return_value=17), \
+                    patch.object(scheduler, 'launch', side_effect=[False, True]) as launch:
+                self.assertEqual(scheduler.dispatch(plan, definitions, slot), slot+17)
+                launch.assert_not_called()
+                scheduler.dispatch(plan, definitions, slot+17)
+                self.assertEqual(launch.call_count, 1)
+                # Failed attempt retains pending. Next invocation retries.
+                scheduler.dispatch(plan, definitions, slot+18)
+                self.assertEqual(launch.call_count, 2)
+                self.assertEqual(state['last-scheduled'], (slot,))
+                scheduler.dispatch(plan, definitions, slot+19)
+                self.assertEqual(launch.call_count, 2)
 
     def test_batched_path_inspection(self):
         with tempfile.TemporaryDirectory() as name:

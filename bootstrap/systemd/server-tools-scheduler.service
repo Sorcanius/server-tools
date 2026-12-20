@@ -1,0 +1,20 @@
+# Managed by server-tools.
+[Unit]
+Description=Server Tools job scheduler
+After=local-fs.target
+ConditionPathExists=/opt/server-tools/scheduler/daemon.py
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/sbin/server-tools-launcher --run-scheduler
+Restart=always
+RestartSec=5s
+UMask=0077
+TimeoutStopSec=15s
+CPUAccounting=yes
+
+[Install]
+WantedBy=multi-user.target

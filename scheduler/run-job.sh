@@ -58,6 +58,7 @@ if (( remaining > 0 )); then sleep "$remaining"; fi
 
 exec 8<>/run/server-tools/locks/repository.lock
 flock -s 8
+[[ ! -e /var/lib/server-tools/bootstrap/checkout-incomplete && ! -L /var/lib/server-tools/bootstrap/checkout-incomplete ]] || exit 2
 # Inspect all ancestors after waiting, under the same repository lock.
 # One stat process replaces per-component stat/stat/dirname calls.
 safe_job_path() {

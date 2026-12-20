@@ -7,6 +7,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export GIT_SSH_COMMAND='/usr/bin/ssh -F /dev/null -i /etc/server-tools/credentials/github.key -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/server-tools/credentials/github_known_hosts -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=15'
 export GIT_TERMINAL_PROMPT=0
+readonly scheduler_runtime_version=1
 readonly target=/opt/server-tools
 readonly config_lib=/usr/local/lib/server-tools/config.py
 readonly https_repo=https://github.com/Sorcanius/server-tools.git ssh_repo=git@github.com:Sorcanius/server-tools.git
@@ -46,6 +47,34 @@ safe_tree(){
 git(){
  /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never "$@"
 }
+# The timer checks deadlines once per minute; unchanged installations avoid
+# the full launcher and Python parser until a sync or maintenance is due.
+gate="$runtime/locks/maintenance-next"
+maintenance_signature(){
+ stat -c '%d:%i:%f:%u:%g' -- / /etc /etc/server-tools /etc/server-tools/config \
+  /opt "$target" "$target/config" "$target/.git" /usr /usr/local /usr/local/lib \
+  /usr/local/lib/server-tools /usr/local/sbin /var /var/lib /var/lib/server-tools \
+  "$state" /run "$runtime" "$runtime/locks" /etc/systemd /etc/systemd/system &&
+ stat -c '%d:%i:%f:%u:%g:%h:%s:%y:%z' -- "$auth_file" /etc/server-tools/config/sync.conf \
+  "$target/config/sync.conf" "$target/.git/HEAD" "$config_lib" /usr/local/sbin/server-tools-launcher \
+  "$state/last-success" "$state/last-attempt" "$state/last-attempt-branch" \
+  "$runtime/locks/scheduler-ready" /etc/systemd/system/server-tools-scheduler.service \
+  /etc/systemd/system/server-tools-maintenance.service /etc/systemd/system/server-tools-maintenance.timer
+}
+if [[ ${1:-} == --maintenance && -f "$gate" && ! -L "$gate" &&
+      ! -e "$state/checkout-incomplete" && ! -L "$state/checkout-incomplete" &&
+      ! -e /etc/cron.d/server-tools && ! -L /etc/cron.d/server-tools ]]; then
+ safe_path "$gate"
+ if [[ $(stat -c '%u:%g:%a:%h' "$gate") == 0:0:600:1 ]]; then
+  mapfile -t gate_lines < "$gate"
+  printf -v gate_now '%(%s)T' -1
+  if [[ ${gate_lines[0]:-} =~ ^[0-9]{1,12}$ && ${gate_lines[1]:-} =~ ^[0-9]{1,12}$ ]] &&
+     (( gate_now >= gate_lines[0] && gate_now < gate_lines[1] )); then
+   if signature=$(maintenance_signature 2>/dev/null) &&
+      [[ "$signature" == "$(printf '%s\n' "${gate_lines[@]:2}")" ]]; then exit 0; fi
+  fi
+ fi
+fi
 safe_path /opt
 safe_path /usr/local/sbin/server-tools-launcher
 safe_path /run
@@ -60,6 +89,23 @@ for p in /etc/server-tools /var/lib/server-tools/scheduler /var/log/server-tools
  [[ ! -e "$p" && ! -L "$p" ]] || safe_tree "$p"
 done
 if [[ -e "$target" || -L "$target" ]]; then safe_tree "$target"; fi
+# Systemd always enters through the independent trusted launcher, including
+# crash restarts. Do not import root checkout code before validating its tree.
+if [[ ${1:-} == --run-scheduler ]]; then
+ [[ -f "$runtime/locks/scheduler-ready" && ! -L "$runtime/locks/scheduler-ready" ]] || die "Scheduler not prepared"
+ [[ -f "$runtime/locks/repository.lock" && ! -L "$runtime/locks/repository.lock" ]] || die "Repository lock unavailable"
+ exec 8<"$runtime/locks/repository.lock"
+ flock -n -s 8 || exit 1
+ [[ ! -e "$state/checkout-incomplete" && ! -L "$state/checkout-incomplete" ]] || die "Incomplete checkout"
+ safe_tree "$target"
+ mode=$(read_auth) || die "Invalid GitHub authentication configuration"
+ [[ "$(git -C "$target" remote get-url origin)" == "$(repo_for "$mode")" ]] || die "Unexpected remote"
+ [[ -f "$target/scheduler/daemon.py" ]] || die "Scheduler unavailable"
+ # The service is stopped by synchronization before checkout replacement.
+ # The daemon takes its own shared lock around work, never while sleeping.
+ exec 8>&-
+ exec /usr/bin/python3 -I -B -S "$target/scheduler/daemon.py"
+fi
 install -d -m 755 -o root -g root "$runtime"
 install -d -m 700 -o root -g root "$runtime/locks" "$state"
 exec 9>"$runtime/locks/launcher.lock"
@@ -67,6 +113,7 @@ if ! flock -n 9; then
  [[ ${1:-} == "" ]] && exit 0
  die "Launcher busy; retry"
 fi
+if [[ ${1:-} != --check-config ]]; then rm -f -- "$gate"; fi
 mode=$(read_auth) || die "Invalid GitHub authentication configuration"
 repo=$(repo_for "$mode")
 if [[ "$mode" == ssh ]]; then
@@ -76,7 +123,7 @@ else
  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
 fi
 case "${1:-}" in
- ""|--sync-now|--repair-sync|--check-config) ;;
+ ""|--maintenance|--sync-now|--repair-sync|--check-config) ;;
  *) die "Unknown launcher argument" ;;
 esac
 exec 8<>"$runtime/locks/repository.lock"
@@ -119,6 +166,8 @@ publish_config_diagnostic(){
  fi
  return 0
 }
+# Do not cache a deadline across a concurrent change of local/default settings.
+settings_stamp=$(stat -c '%d:%i:%f:%u:%g:%h:%s:%y:%z' -- /etc/server-tools/config/sync.conf "$target/config/sync.conf" "$auth_file" 2>/dev/null) || settings_stamp=
 config_ok=1
 branch=main
 # A manually requested repair sync deliberately bypasses configuration only,
@@ -198,6 +247,12 @@ sync_repo(){
     [[ $(stat -c %u:%g "$target") == 0:0 ]] &&
     [[ $(git -C "$target" remote get-url origin 2>/dev/null) == "$repo" ]]; then
   timeout "$network" /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c http.sslVerify=true -c http.followRedirects=false -c protocol.file.allow=never -c protocol.ext.allow=never -C "$target" fetch --no-tags --prune "$repo" "+refs/heads/$branch:refs/remotes/origin/$branch" || { rc=$?; [[ $rc != 124 ]] || sync_error=SYNC_TIMEOUT; return "$rc"; }
+  if [[ -d /run/systemd/system && -f /etc/systemd/system/server-tools-scheduler.service ]]; then
+   safe_path /etc/systemd/system/server-tools-scheduler.service
+   grep -Fxq '# Managed by server-tools.' /etc/systemd/system/server-tools-scheduler.service || return 1
+   systemctl stop server-tools-scheduler.service || return 1
+  fi
+  rm -f -- "$runtime/locks/scheduler-ready"
   touch "$state/checkout-incomplete" || return 1
   # No dispatch until the complete checkout and its tracked content are verified.
   git -C "$target" checkout -f -B "$branch" "refs/remotes/origin/$branch" &&
@@ -256,10 +311,62 @@ flock -u 8
 report_framework framework_recovery branch
 # Retry outstanding sync recovery notifications even between regular fetches.
 if (( last >= attempt )) && [[ "$current_branch" == "$branch" ]]; then report_framework framework_recovery sync; fi
+# A deliberately selected older release can still use its own cron dispatcher.
+# Remove only units/cron entries owned by this framework; never run both.
+restore_legacy_trigger(){
+ local name path cron=/etc/cron.d/server-tools
+ local legacy='* * * * * root /usr/local/sbin/server-tools-launcher >> /var/log/server-tools/launcher.log 2>&1'
+ local -a managed=()
+ for name in server-tools-scheduler.service server-tools-maintenance.timer server-tools-maintenance.service; do
+  path=/etc/systemd/system/$name
+  if [[ -e "$path" || -L "$path" ]]; then
+   safe_path "$path"
+   [[ -f "$path" && $(stat -c %h "$path") == 1 ]] || return 1
+   grep -Fxq '# Managed by server-tools.' "$path" || return 1
+   managed+=("$path")
+  fi
+ done
+ safe_path /etc/cron.d
+ if [[ -e "$cron" || -L "$cron" ]]; then
+  safe_path "$cron"
+  [[ -f "$cron" && $(stat -c %h "$cron") == 1 && $(<"$cron") == "$legacy" ]] || return 1
+ fi
+ if (( ${#managed[@]} )); then
+  systemctl disable --now server-tools-scheduler.service server-tools-maintenance.timer || return 1
+  rm -f -- "${managed[@]}" "$runtime/locks/scheduler-ready"
+  systemctl daemon-reload || return 1
+ fi
+ if [[ ! -e "$cron" && ! -L "$cron" ]]; then
+  (umask 077; set -o noclobber; printf '%s\n' "$legacy" > "$cron") || return 1
+ fi
+ systemctl enable --now cron
+}
+if [[ ! -f "$target/scheduler/daemon.py" && -d /run/systemd/system && -e /etc/systemd/system/server-tools-scheduler.service ]]; then
+ restore_legacy_trigger || die "Legacy trigger migration failed"
+fi
 flock -n -s 8 || exit 0
 if /usr/bin/bash "$target/bootstrap/dispatch.sh" 9>&-; then
  flock -u 8
  report_framework framework_recovery dispatch
+ # Record a deadline only after a successful pass. Local setting or unit
+ # changes invalidate the shortcut. Retry failures without a cached deadline.
+ if (( config_ok )) && [[ -f "$target/scheduler/daemon.py" && -f "$runtime/locks/scheduler-ready" ]]; then
+  printf -v completed '%(%s)T' -1
+  last=$(cat "$state/last-success" 2>/dev/null || echo 0)
+  attempt=$(cat "$state/last-attempt" 2>/dev/null || echo 0)
+  if [[ "$last" =~ ^[0-9]{1,12}$ && "$attempt" =~ ^[0-9]{1,12}$ ]] &&
+     [[ -n "$settings_stamp" ]] &&
+     [[ "$settings_stamp" == "$(stat -c '%d:%i:%f:%u:%g:%h:%s:%y:%z' -- /etc/server-tools/config/sync.conf "$target/config/sync.conf" "$auth_file" 2>/dev/null)" ]] &&
+     signature=$(maintenance_signature 2>/dev/null); then
+   next=$((last+interval))
+   (( next >= attempt+retry )) || next=$((attempt+retry))
+   (( next <= completed+3600 )) || next=$((completed+3600))
+   tmp=$(mktemp "$runtime/locks/.maintenance-next.XXXXXX")
+   printf '%s\n%s\n%s\n' "$completed" "$next" "$signature" > "$tmp"
+   chmod 600 "$tmp"
+   mv -fT -- "$tmp" "$gate"
+  fi
+ fi
 else
  rc=$?
  flock -u 8

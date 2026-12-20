@@ -30,7 +30,7 @@ SSH funktioniert für Public und Private. HTTPS funktioniert nur bei anonym erre
 
 Der private Schlüssel liegt unter /etc/server-tools/credentials/github.key (root:root, 600). Nur github.key.pub an GitHub übertragen. Der GitHub-Hostschlüssel wird fest hinterlegt; unbekannte oder geänderte Hostschlüssel werden nicht akzeptiert. Bei legitimer Rotation muss github_known_hosts nach Prüfung lokal aktualisiert werden.
 
-Die Installation richtet Grundpakete, Systembenutzer, Verzeichnisse, Checkout, Launcher und Cron ein.
+Die Installation richtet Grundpakete, Systembenutzer, Verzeichnisse, Checkout, Launcher und die systemd-Ausführungsinfrastruktur ein.
 
 MQTT-Zugangsdaten anschließend lokal bearbeiten:
 
@@ -43,7 +43,7 @@ Status und manueller Sync:
 ```bash
 bash /opt/server-tools/bootstrap/manage-server-tools.sh status
 bash /opt/server-tools/bootstrap/manage-server-tools.sh sync
-cat /etc/cron.d/server-tools
+systemctl status server-tools-scheduler.service server-tools-maintenance.timer --no-pager
 tail -n 50 /var/log/server-tools/launcher.log
 ```
 
@@ -70,11 +70,11 @@ Lokale Pfade:
 - /var/log/server-tools/ — Logs
 - /run/server-tools/ — flüchtige Sperren und CPU-Referenzmessung
 
-Cron ruft /usr/local/sbin/server-tools-launcher minütlich als root auf. Dieser unabhängige Launcher synchronisiert den ausgewählten Branch standardmäßig alle 3600 Sekunden und startet bootstrap/dispatch.sh. Lokale Sync-Einstellungen haben Vorrang. Der Launcher aktualisiert sich nicht selbst. Unsichere oder unbekannte Checkouts werden nicht automatisch gelöscht.
+Der dauerhafte systemd-Dienst `server-tools-scheduler.service` plant und startet die fachlichen Jobs in unabhängigen transienten Units. Der getrennte Wartungstimer ruft den installierten Launcher zu einem leichten minütlichen Fälligkeitscheck auf. Der vollständige Launcher synchronisiert den ausgewählten Branch standardmäßig alle 3600 Sekunden, führt den Bootstrap-Abgleich bei Fälligkeit oder bei geänderter Sync-Konfiguration durch und startet den Scheduler nach erfolgreicher Vorbereitung. Lokale Sync-Einstellungen haben Vorrang. Der Launcher aktualisiert sich nicht selbst. Unsichere oder unbekannte Checkouts werden nicht automatisch gelöscht.
 
 ## Release-Kanäle und Framework-Prüfung
 
-`development` dient der Entwicklung, `testing` der Integration und `main` der Freigabe. Die Branch-Auswahl erfolgt lokal in `sync.conf`. `status` bzw. `health-check` zeigt Konfiguration, Checkout, Sync-Zeitstempel, Launcher-Abgleich und Cron-Status. Siehe [bootstrap/README.md](bootstrap/README.md).
+`development` dient der Entwicklung, `testing` der Integration und `main` der Freigabe. Die Branch-Auswahl erfolgt lokal in `sync.conf`. `status` bzw. `health-check` zeigt Konfiguration, Checkout, Sync-Zeitstempel, Launcher-Abgleich und Dienst-/Timer-Status. Siehe [bootstrap/README.md](bootstrap/README.md).
 
 ## Framework-Funktionen
 
@@ -127,7 +127,7 @@ Monitoring wird über `monitoring=disabled|enabled|lxc|proxmox` in der lokalen `
 
 ## Scheduler-Grundsätze
 
-Cron startet nur den server-tools-Framework-Launcher. Fachliche Jobs werden nicht dauerhaft als eigene Cron-Einträge gepflegt.
+Der systemd-Scheduler wertet die Cron-Zeitpläne aus und schläft bis zum nächsten relevanten Slot oder fälligen Job. Es gibt keinen minütlichen Cron-Scheduler und keine eigenen Cron-Einträge fachlicher Jobs.
 
 Zeitpläne und Standard-Delays liegen zentral im Repository. Lokale Geräte dürfen definierte Werte unter `/etc/server-tools/scheduler/` überschreiben. Die lokale Konfiguration entscheidet außerdem, welche Job-Gruppen ein Gerät akzeptiert.
 
@@ -188,4 +188,4 @@ Der Dispatcher gleicht config/*.env.example über lib/config.py mit den gleichna
 
 ## Framework-Deinstallation
 
-`manage-server-tools.sh uninstall --dry-run` zeigt den Umfang an. `uninstall --apply` entfernt nach Sperr- und Sicherheitsprüfung den Checkout, Cron-Eintrag, Launcher und verwaltete Logrotate-Regel. Lokale Einstellungen, State, Logs, Pakete, Servicekonto und externe Dienste bleiben erhalten. Externe Dienste mit Checkout-Abhängigkeit müssen vorher separat stillgelegt werden. Keine automatische Altlastenbereinigung.
+`manage-server-tools.sh uninstall --dry-run` zeigt den Umfang an. `uninstall --apply` entfernt nach Sperr- und Sicherheitsprüfung den Checkout, verwaltete Scheduler-/Wartungsunits, alten Cron-Eintrag, Launcher und verwaltete Logrotate-Regel. Lokale Einstellungen, State, Logs, Pakete, Servicekonto und externe Dienste bleiben erhalten. Externe Dienste mit Checkout-Abhängigkeit müssen vorher separat stillgelegt werden. Keine automatische Altlastenbereinigung.

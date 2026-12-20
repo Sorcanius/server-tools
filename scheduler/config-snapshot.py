@@ -168,6 +168,12 @@ def publish(details):
     return result.returncode
 
 
+def due(effective, now):
+    identity = cfg.read_secure(Path('/etc/server-tools/device-id'), gid=0, mode=0o600)[0].strip()
+    interval, offset = snapshot_timing(effective['snapshot_settings'], identity)
+    return needs_publish(read_state(STATE), interval, offset, identity, now)
+
+
 def main():
     if os.geteuid() != 0:
         return 1

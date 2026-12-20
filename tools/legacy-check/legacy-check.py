@@ -95,21 +95,13 @@ def read_scheduler_jobs():
 
 def runtime_context():
     jobs = read_scheduler_jobs()
-    cron_rc, _ = run_read("systemctl", "is-active", "--quiet", "cron.service")
+    scheduler_rc, _ = run_read("systemctl", "is-active", "--quiet", "server-tools-scheduler.service")
+    timer_rc, _ = run_read("systemctl", "is-active", "--quiet", "server-tools-maintenance.timer")
     launcher = None
-    try:
-        lines = Path("/etc/cron.d/server-tools").read_text().splitlines()
-        launcher = (cron_rc == 0
+    if scheduler_rc in (0, 3, 4) and timer_rc in (0, 3, 4):
+        launcher = (scheduler_rc == 0 and timer_rc == 0
                     and os.access("/usr/local/sbin/server-tools-launcher", os.X_OK)
-                    and any(not line.lstrip().startswith("#") and
-                            re.search(r"(?:^|\s)/usr/local/sbin/server-tools-launcher(?:\s|$)", line)
-                            for line in lines))
-        if cron_rc is None or cron_rc not in (0, 3, 4):
-            launcher = None
-    except FileNotFoundError:
-        launcher = False
-    except (OSError, UnicodeError):
-        pass
+                    and not os.path.lexists("/etc/cron.d/server-tools"))
     rc, service = run_read("systemctl", "show", "zomboid.service",
                            "-p", "LoadState", "-p", "ActiveState", "-p", "ExecStart")
     socket_rc, _ = run_read("systemctl", "is-active", "--quiet", "zomboid.socket")
@@ -200,8 +192,8 @@ def replacement_state(kind, context, root=Path("/"), factorio=None):
         if not (root / script.lstrip("/")).is_file():
             return False, "Ersatzskript fehlt"
         if launcher is not True:
-            return launcher, "Launcher/Cron nicht als aktiv bestaetigt"
-        return True, "Ersatzjob effektiv aktiviert; Launcher/Cron vorhanden"
+            return launcher, "Scheduler/Wartungstimer nicht als aktiv bestaetigt"
+        return True, "Ersatzjob effektiv aktiviert; Scheduler/Wartungstimer aktiv"
 
     if kind == "manual":
         return None, "Externe MQTT-Verbraucher muessen manuell geprueft werden"

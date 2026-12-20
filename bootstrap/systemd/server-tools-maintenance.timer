@@ -1,0 +1,12 @@
+# Managed by server-tools.
+[Unit]
+Description=Check Server Tools maintenance deadlines
+
+[Timer]
+OnBootSec=15s
+OnCalendar=*-*-* *:*:05
+AccuracySec=1s
+Unit=server-tools-maintenance.service
+
+[Install]
+WantedBy=timers.target

@@ -224,10 +224,6 @@ install_all(){
   update_launcher
  fi
  "$launcher" --sync-now
- install -d -m 755 /etc/cron.d
- printf '%s\n' '* * * * * root /usr/local/sbin/server-tools-launcher >> /var/log/server-tools/launcher.log 2>&1' > /etc/cron.d/server-tools
- chmod 600 /etc/cron.d/server-tools
- if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then systemctl enable --now cron; else service cron start; fi
  echo "Installation finished. Configure /etc/server-tools/credentials/mqtt.env"
 }
 show_status(){
@@ -262,13 +258,13 @@ show_status(){
   [[ -f "$name" ]] || continue
   printf "%s: " "$(basename "$name")"; cat "$name"; rc=1
  done
- echo "=== Cron ==="
- if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
-  systemctl is-active cron || rc=1
- else
-  service cron status || rc=1
+ echo "=== Runtime ==="
+ systemctl is-active server-tools-scheduler.service || rc=1
+ systemctl is-active server-tools-maintenance.timer || rc=1
+ [[ -f /run/server-tools/locks/scheduler-ready ]] || { echo "Scheduler preparation missing"; rc=1; }
+ if [[ -e /etc/cron.d/server-tools || -L /etc/cron.d/server-tools ]]; then
+  echo "Unexpected legacy cron entry"; rc=1
  fi
- [[ -f /etc/cron.d/server-tools ]] || { echo "server-tools cron entry missing"; rc=1; }
  return "$rc"
 }
 uninstall_framework(){
@@ -276,7 +272,7 @@ uninstall_framework(){
  check_local
  local action="${1:---dry-run}"
  case "$action" in --dry-run|--apply) ;; *) die "Use uninstall --dry-run or --apply";; esac
- echo "Remove framework cron entry, installed launcher/helper, managed logrotate rule and checkout."
+ echo "Remove framework scheduler/maintenance units, obsolete cron entry, installed launcher/helper, managed logrotate rule and checkout."
  echo "Preserve /etc/server-tools, /var/lib/server-tools, /var/log/server-tools, service account, packages and external services."
  [[ "$action" == --apply ]] || return 0
  install -d -o root -g root -m 700 /run/server-tools/locks
@@ -289,6 +285,23 @@ uninstall_framework(){
    safe_path /etc/logrotate.d/server-tools
    grep -Fxq '# Managed by server-tools. Changes belong in the repository.' /etc/logrotate.d/server-tools || die "Unmanaged logrotate rule"
   fi
+  local name path
+  local -a managed=()
+  for name in server-tools-scheduler.service server-tools-maintenance.timer server-tools-maintenance.service; do
+   path=/etc/systemd/system/$name
+   if [[ -e "$path" || -L "$path" ]]; then
+    safe_path "$path"
+    [[ -f "$path" && $(stat -c %h "$path") == 1 ]] || die "Invalid unit $name"
+    grep -Fxq '# Managed by server-tools.' "$path" || die "Unmanaged unit $name"
+    managed+=("$path")
+   fi
+  done
+  if (( ${#managed[@]} )); then
+   systemctl disable --now server-tools-scheduler.service server-tools-maintenance.timer
+   rm -f -- "${managed[@]}"
+   systemctl daemon-reload
+  fi
+  rm -f -- /run/server-tools/locks/scheduler-ready /run/server-tools/locks/maintenance-next
   rm -f -- /etc/cron.d/server-tools
   rm -f -- "$launcher" "$config_dir/config.py" /etc/logrotate.d/server-tools
   rm -rf -- "$target"
