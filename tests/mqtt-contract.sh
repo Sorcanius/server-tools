@@ -194,6 +194,8 @@ check pv-forecast info 0 '{"intervals":[]}' '(.db.intervals | fromjson) == [] an
 check pv-forecast info 0 '{"intervals":null}' '(.db | has("intervals")) and .db.intervals == null'
 check pv-forecast error 1 '{"error_code":"WEATHER_DATA_UNAVAILABLE"}' '(.db | has("intervals") | not) and .db.error_code == "WEATHER_DATA_UNAVAILABLE"'
 check server-tools-launcher error 1 '{"error_code":"CONFIG_INVALID_VALUE","config_parameter":"branch"}' '.db.error_code == "CONFIG_INVALID_VALUE" and .db.config_parameter == "branch"'
+check server-tools-launcher warning 0 '{"error_code":"LAUNCHER_OUTDATED","stage":"launcher-version"}' '.db.category == "warning" and .db.exit_code == 0 and .db.error_code == "LAUNCHER_OUTDATED" and .db.stage == "launcher-version"'
+check server-tools-launcher success 0 '{"error_code":"FRAMEWORK_RECOVERED","stage":"launcher-version","recovered_error_code":"LAUNCHER_OUTDATED"}' '.db.category == "success" and .db.stage == "launcher-version" and .db.recovered_error_code == "LAUNCHER_OUTDATED"'
 check server-tools-launcher success 0 '{"error_code":"FRAMEWORK_RECOVERED","stage":"sync","recovered_error_code":"SYNC_FAILED"}' '.db.stage == "sync" and .db.recovered_error_code == "SYNC_FAILED"'
 check debian-update success 0 '{"updated":true}' '.db.updated == true'
 check debian-update error 100 '{"step":"apt update","error":"test"}' '.db.step == "apt update" and .db.error == "test"'

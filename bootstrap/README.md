@@ -83,7 +83,11 @@ Bei ausdrücklich gewähltem älterem Branch ohne `scheduler/daemon.py` deaktivi
 
 ## Sync-Konfiguration und Launcher-Aktualisierung
 
-Der installierte Launcher nutzt eine unabhängig installierte Kopie der gemeinsamen Konfigurationsbibliothek. Nach einer Änderung des Launchers oder der Bibliothek:
+Der installierte Launcher nutzt eine unabhängig installierte Kopie der gemeinsamen Konfigurationsbibliothek.
+
+Seit der Entscheidung vom 2026-12-20 prüft der Dispatcher beim vollständigen Bootstrap-Abgleich, ob der installierte Launcher und die installierte Bibliothek ihren Dateien im aktuellen Checkout entsprechen. Fehlende, nicht verifizierbare oder abweichende Komponenten werden als `warning` unter `server-tools-launcher` gemeldet (`stage=launcher-version`, `error_code=LAUNCHER_OUTDATED`, `exit_code=0`). Der bestehende Incident-State begrenzt identische MQTT-Versuche auf einmal je 900 Sekunden, sofern ein Abgleich stattfindet. Sobald beide Komponenten wieder übereinstimmen, wird beim nächsten vollständigen Abgleich `success` mit `error_code=FRAMEWORK_RECOVERED` und `recovered_error_code=LAUNCHER_OUTDATED` gesendet. Der Versionshinweis allein stoppt keine Jobs und ändert weder Launcher noch Bibliothek. Ein tatsächlich inkompatibler Launcher kann weiterhin den Scheduler-Start mit `SCHEDULER_FAILED` verhindern. Die Prüfung benötigt keinen zusätzlichen periodischen Job.
+
+Nach einer Änderung des Launchers oder der Bibliothek:
 
 ```bash
 bash /opt/server-tools/bootstrap/manage-server-tools.sh sync

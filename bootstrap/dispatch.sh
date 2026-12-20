@@ -52,6 +52,10 @@ publish_checkout_metadata() (
     publish_value "$public/branch" "$branch" && publish_value "$public/revision" "$revision"
 )
 framework_step checkout-metadata CHECKOUT_METADATA_FAILED "Checkout metadata publication failed" publish_checkout_metadata
+# Check installed components after syncing and publishing the actual revision,
+# even when an older launcher cannot start the current scheduler runtime.
+# A version mismatch alone does not fail dispatch or modify installed files.
+framework_launcher_status /usr/local/sbin/server-tools-launcher /usr/local/lib/server-tools/config.py
 # The helper records metadata only; missing/changed files, checkout changes,
 # failed maintenance and periodic revalidation all force a full pass.
 maintenance=$(/usr/bin/python3 -I -B "$repo/bootstrap/maintenance.py" check) || maintenance=

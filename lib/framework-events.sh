@@ -18,22 +18,62 @@ _framework_write() {
         rm -f -- "$tmp"; return 1
     fi
 }
-framework_failure() {
+_framework_incident() {
+    local severity=$1
+    shift
     local stage=$1 code=$2 message=$3 rc=$4 details=${5:-'{}'} now previous file
-    printf '%s server-tools framework: stage=%s error_code=%s exit_code=%s %s\n' "$(date --iso-8601=seconds)" "$stage" "$code" "$rc" "$message" >&2
+    printf '%s server-tools framework: stage=%s error_code=%s exit_code=%s category=%s %s\n' "$(date --iso-8601=seconds)" "$stage" "$code" "$rc" "$severity" "$message" >&2
     [[ "$stage" =~ ^[a-z][a-z-]*$ && "$code" =~ ^[A-Z][A-Z_]*$ ]] || return 0
     install -d -o root -g root -m 700 "$_framework_state" || return 0
     file="$_framework_state/$stage.active"
     now=$(_framework_now) || return 0
     previous=$(cat "$file" 2>/dev/null || true)
-    # A new error code is a different incident; identical errors repeat after 900 s.
+    # A new incident code is different; identical incidents repeat after 900 s.
     if [[ ! -e "$_framework_state/$stage.recovery" && "$previous" =~ ^([A-Z_]+)\ ([0-9]{1,12})$ && "${BASH_REMATCH[1]}" == "$code" ]] &&
        (( now >= BASH_REMATCH[2] && now - BASH_REMATCH[2] < 900 )); then return 0; fi
     _framework_write "$file" "$code $now" || return 0
     rm -f -- "$_framework_state/$stage.recovery"
     details=$(jq -ce --arg code "$code" --arg stage "$stage" '. + {error_code:$code,stage:$stage}' <<< "$details") || return 0
-    _framework_publish error "$message" "$rc" "$details" || true
+    _framework_publish "$severity" "$message" "$rc" "$details" || true
     return 0
+}
+framework_failure() {
+    _framework_incident error "$@"
+}
+framework_warning() {
+    local warning_details=${4:-'{}'}
+    _framework_incident warning "$1" "$2" "$3" 0 "$warning_details"
+}
+# The checkout is already verified and locked. Never open an installed
+# component via an unsafe parent, symlink, hard link or special file.
+_framework_launcher_matches() {
+    local installed=$1 source=$2 expected_mode=$3 p owner mode
+    p=${installed%/*}
+    while [[ "$p" != / ]]; do
+        [[ -d "$p" && ! -L "$p" ]] || return 1
+        IFS=: read -r owner mode < <(stat -c '%u:%a' -- "$p") || return 1
+        [[ "$owner" == 0 && "$mode" =~ ^[0-7]{1,4}$ ]] || return 1
+        (( (8#$mode & 0022) == 0 )) || return 1
+        p=${p%/*}; [[ -n "$p" ]] || p=/
+    done
+    [[ -f "$installed" && ! -L "$installed" &&
+       $(stat -c '%u:%g:%a:%h' -- "$installed") == "0:0:$expected_mode:1" ]] || return 1
+    cmp -s -- "$source" "$installed"
+}
+framework_launcher_status() {
+    local launcher=$1 library=$2 mismatch=()
+    if ! _framework_launcher_matches "$launcher" "$_framework_repo/bootstrap/server-tools-launcher.sh" 700; then
+        mismatch+=("launcher")
+    fi
+    if ! _framework_launcher_matches "$library" "$_framework_repo/lib/config.py" 600; then
+        mismatch+=("configuration library")
+    fi
+    if (( ${#mismatch[@]} )); then
+        framework_warning launcher-version LAUNCHER_OUTDATED \
+            "Installed component not current or not verifiable: ${mismatch[*]}; launcher-update required"
+    else
+        framework_recovery launcher-version
+    fi
 }
 framework_recovery() {
     local stage=$1 file now previous code details retry
