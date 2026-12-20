@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -28,18 +29,37 @@ class LegacyTests(unittest.TestCase):
 
     def test_rules_and_group_override(self):
         self.assertEqual(len(self.rules), 12)
-        data = {"groups": {"base": "enabled"}, "jobs": {"debian-update.enabled": "false"}}
-        jobs = legacy.configured_jobs(data, "debian-update|base|0 4 * * *|0|0|root|/opt/server-tools/jobs/debian-update/run.sh\n")
+        data = {"debian-update": {"enabled": False, "script": "/opt/server-tools/jobs/debian-update/run.sh"}}
+        jobs = legacy.configured_jobs(data)
         self.assertFalse(legacy.replacement_state("job:debian-update", (jobs, True, None, None), self.root)[0])
-        data["jobs"]["debian-update.enabled"] = "true"
-        data["groups"]["base"] = "disabled"
-        jobs = legacy.configured_jobs(data, "debian-update|base|0 4 * * *|0|0|root|/opt/server-tools/jobs/debian-update/run.sh\n")
-        self.assertFalse(jobs["debian-update"][0])
         jobs["debian-update"] = (True, "/opt/server-tools/jobs/debian-update/run.sh")
         self.write(jobs["debian-update"][1], "#!/bin/sh\n")
         self.assertTrue(legacy.replacement_state("job:debian-update", (jobs, True, None, None), self.root)[0])
         self.assertFalse(legacy.replacement_state("job:debian-update", (jobs, False, None, None), self.root)[0])
         self.assertIsNone(legacy.replacement_state("manual", (jobs, True, True, True), self.root)[0])
+
+    def test_scheduler_inventory_read(self):
+        data = {"debian-update": {"enabled": True, "script": "/opt/server-tools/changed.sh",
+                                  "future_field": "ignored"}}
+        with patch.object(legacy, "run_read", return_value=(0, json.dumps(data))) as read:
+            jobs = legacy.read_scheduler_jobs()
+            read.assert_called_once_with("/usr/bin/python3", "-I", "-B",
+                                         str(repo / "scheduler/configuration.py"), "read-job-inventory")
+        self.assertEqual(jobs, {"debian-update": (True, "/opt/server-tools/changed.sh")})
+        self.assertFalse(legacy.replacement_state("job:debian-update", (jobs, True, None, None), self.root)[0])
+        self.write(jobs["debian-update"][1], "#!/bin/sh\n")
+        self.assertTrue(legacy.replacement_state("job:debian-update", (jobs, True, None, None), self.root)[0])
+        self.assertIsNone(legacy.replacement_state("job:mount-check", (jobs, True, None, None), self.root)[0])
+        for response in ((1, json.dumps(data)), (None, ""), (0, "{"), (0, "[]"),
+                         (0, '{"debian-update":{"enabled":"true","script":"/x"}}'),
+                         (0, '{"debian-update":{"enabled":true}}'),
+                         (0, '{"debian-update":{"enabled":true,"script":"relative"}}'),
+                         (0, '{"debian-update":{"enabled":true,"script":"/opt/../x"}}')):
+            with self.subTest(response=response), patch.object(legacy, "run_read", return_value=response):
+                jobs = legacy.read_scheduler_jobs()
+                self.assertIsNone(jobs)
+                state, _ = legacy.replacement_state("job:debian-update", (jobs, True, None, None), self.root)
+                self.assertEqual(legacy.classify(True, state, [], False), "UNKNOWN")
 
     def test_references(self):
         self.write("/etc/crontab", "0 0 * * * root /opt/DebUpdate.h\n#0 0 * * * root /opt/DebUpdate.h\n")

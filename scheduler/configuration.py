@@ -49,8 +49,9 @@ def resolve_monitoring_profile(groups, jobs, local_overrides):
     return groups, jobs, profile
 
 
-def defaults(text):
-    groups, overrides = {}, {}
+def job_definitions(text):
+    """Parse central definitions at the shared scheduler format boundary."""
+    seen = set()
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith('#'):
             continue
@@ -63,8 +64,15 @@ def defaults(text):
             raise cfg.ConfigError('CONFIG_INVALID_SYNTAX', JOBS, number)
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', job) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]*', group):
             raise cfg.ConfigError('CONFIG_INVALID_SYNTAX', JOBS, number)
-        if job + '.enabled' in overrides:
+        if job in seen:
             raise cfg.ConfigError('CONFIG_DUPLICATE_KEY', JOBS, number, job)
+        seen.add(job)
+        yield job, group, schedule, delay, timeout, user, script, service, telemetry, expected
+
+
+def defaults(text):
+    groups, overrides = {}, {}
+    for job, group, schedule, delay, timeout, user, script, service, telemetry, expected in job_definitions(text):
         groups[group] = 'disabled'
         if job == 'monitoring-system':
             overrides[job + '.failed_units'] = 'true'
@@ -275,11 +283,7 @@ def effective_delay_plans(jobs, local_overrides, settings, identity=None):
 def launch_tokens(text, groups, jobs, plans):
     """Fingerprint only effective execution settings, not local comments."""
     result = {}
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith('#'):
-            continue
-        fields = line.split('|')
-        job, group, _, _, _, _, script = fields[:7]
+    for job, group, _, _, _, _, script, _, _, _ in job_definitions(text):
         if (groups[group].lower() not in ('true','1','yes','on','enabled')
                 or jobs[job + '.enabled'].lower() not in ('true','1','yes','on','enabled')
                 or plans[job]['source'] == 'unavailable'):
@@ -438,9 +442,23 @@ def read_plan(cached=False):
     return plan
 
 
+def read_job_inventory():
+    """Uncached, read-only view of job identity, launch eligibility and script.
+
+    Resolve and project the same securely read configuration inputs. Keep the
+    ordinary plan/cache contract unchanged; diagnostic readers never write it.
+    """
+    inputs, settings = read_inputs()
+    plan = resolve_plan(inputs, settings)
+    return {
+        job: {'enabled': job in plan['launch_tokens'], 'script': script}
+        for job, _, _, _, _, _, script, _, _, _ in job_definitions(inputs[0])
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('sync', 'read', 'read-cached', 'check-job'))
+    parser.add_argument('action', choices=('sync', 'read', 'read-cached', 'check-job', 'read-job-inventory'))
     parser.add_argument('job', nargs='?')
     args = parser.parse_args()
     if (args.action == 'check-job') != (args.job is not None):
@@ -448,6 +466,8 @@ def main():
     try:
         if args.action == 'sync':
             sync_config()
+        elif args.action == 'read-job-inventory':
+            print(json.dumps(read_job_inventory()))
         else:
             plan = read_plan(cached=args.action != 'read')
             if args.action == 'check-job':

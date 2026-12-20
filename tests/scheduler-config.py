@@ -339,6 +339,51 @@ class PlanCacheTests(unittest.TestCase):
             publish.assert_not_called()
         self.assertEqual(self.cache.read_bytes(), before)
 
+    def test_read_job_inventory_contract_and_cache(self):
+        with patch.object(sc, 'read_plan_cache', side_effect=AssertionError('cache read')), \
+                patch.object(sc, 'publish_plan_cache', side_effect=AssertionError('cache write')):
+            output = io.StringIO()
+            with patch.object(sys, 'argv', ['configuration.py', 'read-job-inventory']), redirect_stdout(output):
+                self.assertEqual(sc.main(), 0)
+            inventory = json.loads(output.getvalue())
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(inventory['debian-update'],
+                         {'enabled': True, 'script': '/opt/server-tools/jobs/debian-update/run.sh'})
+        self.assertFalse(inventory['monitoring-smart']['enabled'])
+        self.assertFalse(inventory['monitoring-proxmox']['enabled'])
+        self.assertTrue(inventory['monitoring-cpu']['enabled'])
+        self.assertEqual({job for job, entry in inventory.items() if entry['enabled']},
+                         set(sc.read_plan()['launch_tokens']))
+        baseline = sc.read_plan(cached=True)
+        before = self.cache.read_bytes()
+        self.files[sc.LOCAL / 'jobs.local.conf'] = 'debian-update.enabled=false\nmonitoring-smart.enabled=true'
+        inventory = sc.read_job_inventory()
+        self.assertFalse(inventory['debian-update']['enabled'])
+        self.assertTrue(inventory['monitoring-smart']['enabled'])
+        self.assertEqual(self.cache.read_bytes(), before)
+        self.files[sc.LOCAL / 'scheduler-groups.conf'] = 'base=disabled\nmonitoring=disabled'
+        self.assertFalse(sc.read_job_inventory()['monitoring-smart']['enabled'])
+        self.assertEqual(self.cache.read_bytes(), before)
+
+    def test_read_job_inventory_formats(self):
+        self.files[sc.LOCAL / 'scheduler-groups.conf'] = 'base=enabled'
+        self.files[sc.LOCAL / 'jobs.local.conf'] = ''
+        base = 'debian-update|base|0 4 * * *|0|0|root|/opt/server-tools/new.sh'
+        for definition in (base, base + '|debian-update|true|null'):
+            self.files[sc.JOBS] = definition + '\n'
+            self.assertEqual(sc.read_job_inventory(),
+                             {'debian-update': {'enabled': True, 'script': '/opt/server-tools/new.sh'}})
+        self.files[sc.LOCAL / 'jobs.local.conf'] = 'debian-update.schedule=0 4 31 2 *'
+        self.assertFalse(sc.read_job_inventory()['debian-update']['enabled'])
+        self.files[sc.JOBS] = base + '|invalid'
+        output, error = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'argv', ['configuration.py', 'read-job-inventory']), \
+                redirect_stdout(output), redirect_stderr(error):
+            self.assertEqual(sc.main(), 1)
+        self.assertEqual(output.getvalue(), '')
+        self.assertIn('CONFIG_INVALID_SYNTAX', error.getvalue())
+        self.assertFalse(self.cache.exists())
+
     def test_check_job_projection_and_disabled_job(self):
         plan = sc.read_plan(cached=True)
         for job in ('heartbeat', 'monitoring-smart', 'unknown'):

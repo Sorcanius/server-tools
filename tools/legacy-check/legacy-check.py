@@ -12,7 +12,6 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-TRUE = {"1", "true", "yes", "on", "enabled"}
 MAX_BYTES = 1024 * 1024
 MAX_FILES = 20000
 SCAN_DIRS = (
@@ -66,28 +65,36 @@ def run_read(*args):
         return None, ""
 
 
-def configured_jobs(configuration, definitions):
+def configured_jobs(inventory):
+    """Validate the scheduler's named fields, never parse central job rows."""
+    if not isinstance(inventory, dict):
+        raise ValueError("Invalid scheduler inventory")
     jobs = {}
-    for line in definitions.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        job, group, _, _, _, _, script = line.split("|")
-        g = configuration["groups"][group].lower() in TRUE
-        j = configuration["jobs"][job + ".enabled"].lower() in TRUE
-        jobs[job] = (g and j, script)
+    for job, record in inventory.items():
+        if (not isinstance(job, str) or not job or not isinstance(record, dict)
+                or type(record.get("enabled")) is not bool):
+            raise ValueError("Invalid scheduler inventory entry")
+        script = record.get("script")
+        if (not isinstance(script, str) or not script.startswith("/")
+                or "\x00" in script or ".." in Path(script).parts):
+            raise ValueError("Invalid scheduler script path")
+        jobs[job] = (record["enabled"], script)
     return jobs
 
 
-def runtime_context():
+def read_scheduler_jobs():
     rc, output = run_read("/usr/bin/python3", "-I", "-B",
-                          str(REPO / "scheduler/configuration.py"), "read")
-    jobs = None
+                          str(REPO / "scheduler/configuration.py"), "read-job-inventory")
     if rc == 0:
         try:
-            jobs = configured_jobs(json.loads(output),
-                                   (REPO / "config/jobs.conf").read_text())
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return configured_jobs(json.loads(output))
+        except (ValueError, TypeError, RecursionError):
             pass
+    return None
+
+
+def runtime_context():
+    jobs = read_scheduler_jobs()
     cron_rc, _ = run_read("systemctl", "is-active", "--quiet", "cron.service")
     launcher = None
     try:
@@ -189,7 +196,7 @@ def replacement_state(kind, context, root=Path("/"), factorio=None):
             return None, "Scheduler-Konfiguration nicht eindeutig"
         enabled, script = jobs[job]
         if not enabled:
-            return False, "Ersatzjob oder Gruppe deaktiviert"
+            return False, "Ersatzjob oder Gruppe deaktiviert bzw. nicht planbar"
         if not (root / script.lstrip("/")).is_file():
             return False, "Ersatzskript fehlt"
         if launcher is not True:
