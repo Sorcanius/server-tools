@@ -25,3 +25,14 @@ sudo bash /opt/server-tools/tools/system-failed/system-failed-reset.sh
 ```
 
 The reset tool lists the current failed units, requires confirmation and resets only the listed names. It does not restart or disable units. Resetting also clears systemd start-rate counters; it does not repair underlying faults. The final list shows remaining failures.
+
+## Launcher-Reparatur
+
+Manueller Abgleich des unabhängig installierten Launchers und der Konfigurationsbibliothek nach einer Framework-Migration. Standardmäßig rein lesend; --apply ist für die Reparatur erforderlich. Kein Scheduler-Job und kein automatisches Launcher-Update.
+
+```bash
+bash /opt/server-tools/tools/launcher-repair/repair.sh
+bash /opt/server-tools/tools/launcher-repair/repair.sh --apply
+```
+
+Siehe [Anleitung und Sicherheitsvoraussetzungen](launcher-repair/README.md).
