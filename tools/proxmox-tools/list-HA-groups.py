@@ -28,6 +28,7 @@ for r in resources:
 
     node_rules = []
     resource_rules = []
+    rule_comments = []
 
     for rule in rules:
         members = rule.get("resources", "").split(",")
@@ -36,6 +37,13 @@ for r in resources:
             continue
 
         name = rule.get("rule", rule.get("id", "?"))
+
+        comment = " ".join(
+            (rule.get("comment") or "").split()
+        )
+
+        if comment and comment not in rule_comments:
+            rule_comments.append(comment)
 
         if rule.get("disable", 0):
             name += " (disabled)"
@@ -49,10 +57,6 @@ for r in resources:
             affinity = rule.get("affinity", "?")
             resource_rules.append(f"{name} ({affinity})")
 
-    comment = " ".join(
-        (r.get("comment") or "").split()
-    ) or "-"
-
     rows.append([
         sid,
         g.get("name", "-"),
@@ -60,7 +64,7 @@ for r in resources:
         g.get("status", "-"),
         r.get("state", "-"),
         r.get("group", "-"),
-        comment,
+        "; ".join(rule_comments) or "-",
         "; ".join(node_rules) or "-",
         "; ".join(resource_rules) or "-"
     ])
@@ -74,7 +78,7 @@ headers = [
     "Status",
     "HA-Soll",
     "HA-Gruppe",
-    "HA-Kommentar",
+    "Regelkommentar",
     "Knotenaffinitaet",
     "Ressourcenaffinitaet"
 ]
@@ -96,4 +100,3 @@ for row in rows:
     print_row(row)
 
 print(f"\nHA-Ressourcen insgesamt: {len(rows)}")
-PY
