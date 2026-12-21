@@ -155,6 +155,13 @@ def sync():
             os.unlink(name)
 
 
+def read_effective():
+    """Use exactly the same validated thresholds for collectors and snapshots."""
+    defaults, _ = read_secure(DEFAULTS)
+    local, _ = read_secure(LOCAL) if os.path.lexists(LOCAL) else ('', None)
+    return effective(defaults, local)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['sync', 'effective'])
@@ -162,9 +169,7 @@ def main():
     if args.action == 'sync':
         sync()
     else:
-        defaults, _ = read_secure(DEFAULTS)
-        local, _ = read_secure(LOCAL) if os.path.lexists(LOCAL) else ('', None)
-        print(json.dumps(effective(defaults, local), separators=(',', ':'), allow_nan=False))
+        print(json.dumps(read_effective(), separators=(',', ':'), allow_nan=False))
 
 
 if __name__ == '__main__':

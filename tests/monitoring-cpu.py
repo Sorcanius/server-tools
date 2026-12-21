@@ -34,6 +34,14 @@ class CPU(unittest.TestCase):
 
     def test_severity(self):
         limits = {"cpu": {"warning": 90, "error": 97, "critical": None}}
+        self.assertEqual(c.violations({"cpu": 100}, limits),
+                         [{"metric": "cpu", "severity": "error", "value": 100, "threshold": 97}])
+        self.assertEqual(c.violations({"cpu": 90}, limits),
+                         [{"metric": "cpu", "severity": "warning", "value": 90, "threshold": 90}])
+        limits_with_critical = {"ram": {"warning": 80, "error": 90, "critical": 95}}
+        self.assertEqual(c.violations({"ram": 95}, limits_with_critical),
+                         [{"metric": "ram", "severity": "critical", "value": 95, "threshold": 95}])
+        self.assertEqual(c.violations({"ram": 79}, limits_with_critical), [])
         self.assertEqual(c.category(c.violations({"cpu": 97}, limits), "ok"), "error")
         self.assertEqual(c.category(c.violations({"cpu": 90}, limits), "unknown"), "warning")
         self.assertEqual(c.category(c.violations({"cpu": None}, limits), "unknown"), "unknown")

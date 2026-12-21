@@ -12,9 +12,39 @@ spec.loader.exec_module(snap)
 
 IDENTITY = '12345678-1234-4234-8234-123456789abc'
 REVISION = 'a' * 40
+threshold_spec = importlib.util.spec_from_file_location('threshold_config', ROOT / 'lib/system-monitor-config.py')
+threshold_config = importlib.util.module_from_spec(threshold_spec)
+threshold_spec.loader.exec_module(threshold_config)
+THRESHOLD_DEFAULTS = (ROOT / 'config/system-monitor-thresholds.conf').read_text()
 
 
 class SnapshotTests(unittest.TestCase):
+    def snapshot_details(self, *args, thresholds=None, **kwargs):
+        if thresholds is None:
+            thresholds = threshold_config.effective(THRESHOLD_DEFAULTS, '')
+        return snap.snapshot_details(*args, thresholds=thresholds, **kwargs)
+
+    def test_effective_thresholds_and_hash(self):
+        text, config = self.config('monitoring-cpu.enabled=false')
+        baseline = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+        overridden = threshold_config.effective(
+            THRESHOLD_DEFAULTS, 'cpu_usage_percent.warning=85\nram_used_percent.critical=null')
+        data = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+                                     thresholds=overridden)
+        jobs = {row['job_id']: row for row in data['jobs']}
+        self.assertFalse(jobs['monitoring-cpu']['enabled'])
+        self.assertEqual(jobs['monitoring-cpu']['effective_thresholds']['cpu_usage_percent']['warning'], 85)
+        self.assertIsNone(jobs['monitoring-memory']['effective_thresholds']['ram_used_percent']['critical'])
+        self.assertEqual(jobs['monitoring-filesystem']['effective_thresholds']['inode_used_percent']['error'], 90)
+        self.assertNotIn('effective_thresholds', jobs['heartbeat'])
+        self.assertEqual({metric: levels
+                          for row in jobs.values()
+                          for metric, levels in row.get('effective_thresholds', {}).items()}, overridden)
+        self.assertNotEqual(data['snapshot_hash'], baseline['snapshot_hash'])
+        with self.assertRaises(ValueError):
+            self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+                                  thresholds=dict(overridden, unknown={}))
+
     def config(self, override='', group='base=enabled\nmonitoring=enabled'):
         text = (ROOT / 'config/jobs.conf').read_text(encoding='utf-8')
         groups, jobs = snap.sc.defaults(text)
@@ -35,7 +65,7 @@ class SnapshotTests(unittest.TestCase):
     def test_profiles(self):
         for profile in ('disabled', 'enabled', 'lxc', 'proxmox'):
             text, config = self.config(group='monitoring=' + profile)
-            data = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+            data = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
             jobs = {j['job_id']:j for j in data['jobs']}
             self.assertEqual(data['monitoring_profile'], profile)
             self.assertEqual(jobs['monitoring-system']['failed_units_enabled'], profile in ('enabled', 'proxmox'))
@@ -46,7 +76,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_complete_and_effective(self):
         text, config = self.config('heartbeat.schedule=*/5 * * * *\nmonitoring-cpu.enabled=false\n')
-        data = snap.snapshot_details(text, config, '{"test.service":"active"}',
+        data = self.snapshot_details(text, config, '{"test.service":"active"}',
                                      'Europe/Berlin', REVISION, IDENTITY)
         jobs = {j['job_id']:j for j in data['jobs']}
         self.assertEqual(len(jobs), len(config['delay_plans']))
@@ -60,41 +90,41 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(data['snapshot_status'], 'complete')
         self.assertEqual(data['snapshot_interval_s'], 3600)
         self.assertNotIn('user', jobs['heartbeat'])
-        self.assertEqual(data['snapshot_hash'], snap.snapshot_details(
+        self.assertEqual(data['snapshot_hash'], self.snapshot_details(
             text, config, '{"test.service":"active"}', 'Europe/Berlin', REVISION, IDENTITY)['snapshot_hash'])
 
     def test_empty_and_disabled_services(self):
         text, config = self.config()
-        self.assertEqual(snap.snapshot_details(text, config, '{}','UTC', REVISION, IDENTITY)['services'], [])
+        self.assertEqual(self.snapshot_details(text, config, '{}','UTC', REVISION, IDENTITY)['services'], [])
         text, config = self.config('monitoring-services.enabled=false')
-        self.assertEqual(snap.snapshot_details(text, config, '{"test.service":"active"}','UTC',REVISION,IDENTITY)['services'], [])
+        self.assertEqual(self.snapshot_details(text, config, '{"test.service":"active"}','UTC',REVISION,IDENTITY)['services'], [])
 
     def test_invalid_active_services(self):
         text, config = self.config()
         for value in ('[]', '{"bad":"active"}', '{"test.service":"unknown"}',
                       '{"test.service":"active","test.service":"inactive"}'):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                snap.snapshot_details(text, config, value, 'UTC', REVISION, IDENTITY)
+                self.snapshot_details(text, config, value, 'UTC', REVISION, IDENTITY)
 
     def test_paths(self):
         text, config = self.config(group='monitoring=lxc')
-        data = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+        data = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
                                      '{"/example":"critical"}')
         jobs = {j['job_id']: j for j in data['jobs']}
         self.assertTrue(jobs['monitoring-paths']['enabled'])
         self.assertEqual(jobs['monitoring-paths']['interval_s'], 300)
         self.assertEqual(data['paths'], [{'path':'/example','severity':'critical'}])
-        changed = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '["/example"]')
+        changed = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '["/example"]')
         self.assertNotEqual(data['snapshot_hash'], changed['snapshot_hash'])
         with self.assertRaises(ValueError):
-            snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '{"invalid":"error"}')
+            self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '{"invalid":"error"}')
         text, config = self.config('monitoring-paths.enabled=false')
-        self.assertEqual(snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+        self.assertEqual(self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
                                               '{"invalid":"error"}')['paths'], [])
 
     def test_due_and_periodic(self):
         text, config = self.config()
-        data = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+        data = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
         interval, offset = data['snapshot_interval_s'], data['snapshot_offset_s']
         self.assertEqual(offset, snap.sc.automatic_offset_seconds(1028, snap.sc.device_delay_factor(IDENTITY)))
         now = 100 * interval + offset
@@ -112,13 +142,13 @@ class SnapshotTests(unittest.TestCase):
         for value in ('0','59','604801','invalid'):
             config['snapshot_settings']['snapshot_interval_s'] = value
             with self.assertRaises(ValueError):
-                snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+                self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
 
     def test_smart_enablement_snapshot_due_on_change(self):
         text, config = self.config()
         config['jobs']['monitoring-smart.enabled'] = 'false'
         config['launch_tokens'].pop('monitoring-smart')
-        data = snap.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+        data = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
         row = next(j for j in data['jobs'] if j['job_id'] == 'monitoring-smart')
         self.assertFalse(row['enabled'])
         self.assertFalse(row['job_enabled'])
@@ -141,11 +171,13 @@ class SnapshotTests(unittest.TestCase):
                 patch.object(snap.cfg, 'read_secure', return_value=(IDENTITY, None)) as read, \
                 patch.object(snap, 'read_state', return_value=previous), \
                 patch.object(snap, 'snapshot_details') as build, \
+                patch.object(snap, 'read_effective_thresholds') as thresholds, \
                 patch.object(snap, 'publish') as publish, \
                 patch.object(snap, 'write_state') as save:
             self.assertEqual(snap.main(), 0)
             read.assert_called_once()  # identity only; no jobs, services, revision or paths
             build.assert_not_called()
+            thresholds.assert_not_called()
             publish.assert_not_called()
             save.assert_not_called()
 
@@ -167,11 +199,27 @@ class SnapshotTests(unittest.TestCase):
                     patch.object(snap.cfg, 'read_secure', side_effect=read), \
                     patch.object(snap, 'cron_timezone', return_value='UTC'), \
                     patch.object(snap, 'read_state', return_value={}), \
+                    patch.object(snap, 'read_effective_thresholds', return_value=threshold_config.effective(THRESHOLD_DEFAULTS, '')) as thresholds, \
                     patch.object(snap, 'publish', return_value=rc) as publish, \
                     patch.object(snap, 'write_state') as save:
                 self.assertEqual(snap.main(), expected)
                 publish.assert_called_once()
+                thresholds.assert_called_once()
                 self.assertEqual(save.call_count, int(rc == 0))
+
+        for error in (ValueError('invalid override'), RuntimeError('unsafe file')):
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(snap.os, 'geteuid', return_value=0), \
+                    patch.object(snap.json, 'load', return_value=config), \
+                    patch.object(snap.cfg, 'read_secure', side_effect=read), \
+                    patch.object(snap, 'cron_timezone', return_value='UTC'), \
+                    patch.object(snap, 'read_state', return_value={}), \
+                    patch.object(snap, 'read_effective_thresholds', side_effect=error), \
+                    patch.object(snap, 'publish') as publish, \
+                    patch.object(snap, 'write_state') as save:
+                self.assertEqual(snap.main(), 1)
+                publish.assert_not_called()
+                save.assert_not_called()
 
 if __name__ == '__main__':
     unittest.main()

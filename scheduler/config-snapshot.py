@@ -23,6 +23,12 @@ STATE = Path('/run/server-tools/locks/config-snapshot.json')
 MONITORING = ROOT / 'config/monitoring.conf'
 LOCAL_MONITORING = Path('/etc/server-tools/jobs/monitoring.conf')
 TRUE = ('true', '1', 'yes', 'on', 'enabled')
+THRESHOLD_METRICS = {
+    'monitoring-cpu': ('cpu_usage_percent', 'cpu_load_normalized_5m',
+                       'cpu_iowait_percent', 'cpu_steal_percent'),
+    'monitoring-memory': ('ram_used_percent', 'swap_used_percent'),
+    'monitoring-filesystem': ('filesystem_used_percent', 'inode_used_percent'),
+}
 
 
 def enabled(value):
@@ -68,11 +74,24 @@ def cron_timezone():
         return name
 
 
-def snapshot_details(jobs_text, effective, service_settings, timezone, revision, identity, path_settings='{}'):
+def read_effective_thresholds():
+    # Load only when a snapshot is due, not on the minute-by-minute due check.
+    # Reuse the same reader as the collectors without another process.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('system_monitor_config',
+                                                  ROOT / 'lib/system-monitor-config.py')
+    reader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reader)
+    return reader.read_effective()
+
+
+def snapshot_details(jobs_text, effective, service_settings, timezone, revision, identity,
+                     path_settings='{}', *, thresholds):
     settings = effective['snapshot_settings']
     interval, offset = snapshot_timing(settings, identity)
     groups = {k: enabled(v) for k, v in effective['groups'].items()}
     jobs = []
+    published_metrics = set()
     for line in jobs_text.splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
             continue
@@ -95,8 +114,14 @@ def snapshot_details(jobs_text, effective, service_settings, timezone, revision,
                          run_telemetry=enabled(values[job + '.run_telemetry'])))
         if job == 'monitoring-system':
             jobs[-1]['failed_units_enabled'] = active and enabled(values[job + '.failed_units'])
+        if job in THRESHOLD_METRICS:
+            metrics = THRESHOLD_METRICS[job]
+            jobs[-1]['effective_thresholds'] = {metric: thresholds[metric] for metric in metrics}
+            published_metrics.update(metrics)
     if not jobs:
         raise ValueError('empty job definitions')
+    if published_metrics != set(thresholds):
+        raise ValueError('unmapped monitoring threshold')
     monitor_active = any(row['job_id'] == 'monitoring-services' and row['enabled'] for row in jobs)
     units = configured_services(service_settings) if monitor_active else {}
     paths_active = any(row['job_id'] == 'monitoring-paths' and row['enabled'] for row in jobs)
@@ -209,14 +234,16 @@ def main():
             if 'monitoring-paths' in active:
                 path_settings = monitor_settings['paths']
         details = snapshot_details(jobs_text, effective, service_settings, cron_timezone(),
-                                   revision, identity, path_settings)
+                                   revision, identity, path_settings,
+                                   thresholds=read_effective_thresholds())
         rc = publish(details)
         if rc == 2:  # output_ready: intentionally disabled
             return 0
         if rc:
             return 1
         write_state(STATE, details, identity, now)
-    except (cfg.ConfigError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+    except (cfg.ConfigError, ValueError, OSError, KeyError, TypeError, RuntimeError,
+            subprocess.SubprocessError):
         # Do not log raw configuration strings or exception payloads.
         print('server-tools: CONFIG_SNAPSHOT_INVALID', file=sys.stderr)
         return 1

@@ -1,6 +1,6 @@
 # system-monitor configuration
 
-Shared threshold configuration for the independent monitoring jobs. The first consumer is monitoring-cpu; see ../../docs/monitoring.md.
+Shared threshold configuration for monitoring-cpu, monitoring-memory and monitoring-filesystem; see ../../docs/monitoring.md.
 
 - Central defaults: `/opt/server-tools/config/system-monitor-thresholds.conf`.
 - Local overrides: `/etc/server-tools/jobs/system-monitor.conf`.
@@ -12,8 +12,11 @@ Shared threshold configuration for the independent monitoring jobs. The first co
 - Unknown active keys, duplicate assignments, invalid numbers and thresholds
   not increasing by severity are rejected when reading effective settings.
 - Root owns the local directory (0750) and file (0640), group server-tools.
-- Collectors call the helper each run and include effective thresholds
-  in MQTT `details`, not in the `db` field.
+- Collectors call the helper each run. CPU observations retain effective thresholds
+  in MQTT `details`, not as a top-level `db` field. Numeric violations additionally
+  include the reached `threshold`. Since the decision of 2026-12-21, the periodic
+  configuration snapshot includes effective thresholds in the corresponding job
+  rows (`details.jobs` and serialized `db.jobs`), without changing existing fields.
 
 Inspect effective configuration:
 

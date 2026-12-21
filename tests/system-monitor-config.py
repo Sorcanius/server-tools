@@ -5,6 +5,7 @@ sys.dont_write_bytecode = True
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('monitor_config', ROOT / 'lib/system-monitor-config.py')
@@ -40,6 +41,16 @@ class ConfigTest(unittest.TestCase):
     def test_disable_and_fallback(self):
         self.assertIsNone(cfg.effective(DEFAULTS, 'ram_used_percent.critical=null')['ram_used_percent']['critical'])
         self.assertEqual(cfg.effective(DEFAULTS, '# ram_used_percent.warning=85')['ram_used_percent']['warning'], 80)
+
+    def test_read_effective(self):
+        with patch.object(cfg, 'read_secure', side_effect=[(DEFAULTS, None),
+                           ('ram_used_percent.warning=85\nram_used_percent.critical=null', None)]), \
+                patch.object(cfg.os.path, 'lexists', return_value=True):
+            self.assertEqual(cfg.read_effective()['ram_used_percent'],
+                             {'warning': 85, 'error': 90, 'critical': None})
+        with patch.object(cfg, 'read_secure', return_value=(DEFAULTS, None)), \
+                patch.object(cfg.os.path, 'lexists', return_value=False):
+            self.assertEqual(cfg.read_effective(), cfg.effective(DEFAULTS, ''))
 
     def test_invalid(self):
         for value in ('ram_used_percent.warning=101', 'ram_used_percent.warning=95', 'unknown.warning=1', 'ram_used_percent.warning=80\nram_used_percent.warning=81', 'ram_used_percent.warning=$(id)'):

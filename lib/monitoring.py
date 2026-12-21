@@ -16,7 +16,8 @@ def violations(values, thresholds):
         for level in reversed(LEVELS):
             limit = thresholds[metric][level]
             if limit is not None and value >= limit:
-                result.append({"metric": metric, "severity": level, "value": value})
+                result.append({"metric": metric, "severity": level, "value": value,
+                               "threshold": limit})
                 break
     return result
 

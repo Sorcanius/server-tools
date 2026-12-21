@@ -31,6 +31,12 @@ The job runner passes the validated setting to the collector as `SERVER_TOOLS_FA
 
 Config snapshots include `details.monitoring_profile`, effective job enablement and the system job's `failed_units_enabled` inside `jobs` (also in the existing serialized `db.jobs`). The profile itself stays in details; no new top-level database projection field is introduced. Snapshots enumerate allowed fields explicitly and do not automatically copy every configuration value.
 
+## Effective numeric thresholds (decision 2026-12-21)
+
+The periodic `config-snapshot` includes `effective_thresholds` in each of the `monitoring-cpu`, `monitoring-memory` and `monitoring-filesystem` job rows, including disabled jobs. These are the validated central defaults with active local overrides applied, grouped by metric and severity (`warning`, `error`, `critical`; `null` disables that level). They are also available through the existing `db.jobs` JSON. Thresholds are read only when a snapshot is due; invalid threshold configuration prevents a complete snapshot rather than publishing invented values. Existing fields and the CPU collector's `details.effective_thresholds` remain unchanged.
+
+Numeric threshold violations in CPU, memory and filesystem monitoring additionally contain `threshold`, the effective limit of the highest reached severity. The existing `metric`, `severity`, `value` and optional `target` fields remain unchanged. No additional evaluation, time tolerance or severity levels are introduced; non-numeric violations retain their existing contract.
+
 ## Default cadence (seconds)
 
 | Component | Interval |
@@ -83,7 +89,7 @@ Each observation includes a row per configured path in `details.paths` (also ser
 
 The collector reads aggregate /proc/stat for non-container systems, or the visible cgroup-v2 root in supported containers. Container measurement is explicitly scoped; do not assume host-wide proc load, iowait or steal values are valid in a container. Verify scope during integration. Unsupported or ambiguous scopes remain unknown. CPU utilization is calculated from cumulative counters between consecutive successful reference captures, without an in-run sleep. The actual elapsed monotonic time is reported as `sample_duration_s`; container usage is the change in CPU microseconds divided by elapsed time and CPU capacity, while system usage, iowait and steal are ratios of tick deltas. The job cadence and cumulative counter output fields are unchanged. Existing CPU, normalized 5-minute load, iowait and steal thresholds apply to valid observations.
 
-The dispatcher provisions `/run/server-tools/monitoring-cpu` (root:server-tools 0770). The collector atomically replaces a single private `reference.json` (0600), not a measurement history. The directory is recreated after reboot; no persistent samples, extra service or timer are needed. A missing, invalid or incompatible reference (boot identity, scope, capacity, decreasing counters or nonpositive duration) yields `collection_status=unknown`, null utilization/interval measurement fields and no violations. A valid current reference is retained for the next run. Failed reads or writes are unknown; a later successful capture may span more than one scheduled interval. Concurrent calls are serialized with a nonblocking directory lock; a busy call reports unknown. Manual calls use the same reference and therefore change the next measurement interval; run as the configured job account. Only endpoint changes in capacity/scope can be detected; changes that revert between captures are not observable. Effective thresholds in details only. Local warning/error severity does not imply a failed collector process.
+The dispatcher provisions `/run/server-tools/monitoring-cpu` (root:server-tools 0770). The collector atomically replaces a single private `reference.json` (0600), not a measurement history. The directory is recreated after reboot; no persistent samples, extra service or timer are needed. A missing, invalid or incompatible reference (boot identity, scope, capacity, decreasing counters or nonpositive duration) yields `collection_status=unknown`, null utilization/interval measurement fields and no violations. A valid current reference is retained for the next run. Failed reads or writes are unknown; a later successful capture may span more than one scheduled interval. Concurrent calls are serialized with a nonblocking directory lock; a busy call reports unknown. Manual calls use the same reference and therefore change the next measurement interval; run as the configured job account. Only endpoint changes in capacity/scope can be detected; changes that revert between captures are not observable. The CPU observation retains effective thresholds in details; the configuration snapshot additionally reports them in the CPU job row. Local warning/error severity does not imply a failed collector process.
 
 ## Standard collectors
 
@@ -143,6 +149,13 @@ without supported standby detection, verify behavior before use.
 
 The existing `disks` array keeps its current fields and adds:
 
+- Hardware identification (decision 2026-12-21), obtained from the same SMART
+  response without any additional device query: `model`, `manufacturer` (only
+  explicitly reported manufacturer or non-generic vendor; no inference from model
+  names), `firmware_version`, `protocol`, and `drive_type` (`nvme`, `hdd`,
+  `sata_ssd`, `ssd` or null if not reliably identifiable). `capacity_bytes` is
+  the reported user capacity; `nvme_total_capacity_bytes` is the separately
+  reported NVMe controller capacity, not a substitute for namespace capacity.
 - `temperature_sensors_c`: NVMe sensors indexed from 1, preserving null
   positions; `ata_temperature_sensors_c`: clearly identified ATA temperature
   attributes by attribute ID. Primary temperature remains `temperature_c`.

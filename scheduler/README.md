@@ -80,6 +80,8 @@ Der Scheduler prüft nach der regulären Jobplanung im laufenden Prozess die Sna
 
 Ungültige Snapshot-Konfiguration oder unbekannte Zeitzone verhindert die Vollmeldung; es gibt keine fiktive leere Liste als Ersatz für ungültige aktive Dienstkonfiguration. Fehler werden lokal geloggt, der Snapshot-Versand blockiert nicht den unabhängigen Job-Dispatch (der Netzwerkversuch ist auf 5 s plus 2 s Kill-Grace begrenzt und erfolgt danach).
 
+Seit der Entscheidung vom 2026-12-21 enthalten die Job-Einträge `monitoring-cpu`, `monitoring-memory` und `monitoring-filesystem` zusätzlich `effective_thresholds` (auch bei deaktiviertem Job). Die Werte werden aus den validierten zentralen Defaults und aktiven lokalen Overrides mit demselben Resolver wie bei den Collectors ermittelt, erst wenn der Snapshot fällig ist. Die Werte fließen in den Snapshot-Hash und die vorhandene JSON-Projektion `db.jobs` ein; es gibt keine neuen Datenbank-Projektionsfelder. Ungültige Grenzwertkonfiguration verhindert die Vollmeldung, ohne den unabhängigen Job-Dispatch zu blockieren.
+
 
 ### Lesende Job-Inventur (Entscheidung 2026-12-20)
 

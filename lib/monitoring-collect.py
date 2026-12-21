@@ -385,6 +385,39 @@ def smart_first(*values, counter=False):
     return next((v for value in values if (v := smart_number(value, counter=counter)) is not None), None)
 
 
+def smart_text(value):
+    """Bound explicit identification strings; do not transmit raw logs."""
+    if isinstance(value, str):
+        value = value.strip()
+        if 0 < len(value) <= 256 and not any(ord(c) < 32 or ord(c) == 127 for c in value):
+            return value
+    return None
+
+
+def smart_hardware(data):
+    protocol = smart_text(smart_dict(data.get("device")).get("protocol"))
+    rotation = smart_number(data.get("rotation_rate"), counter=True)
+    sata = smart_text(smart_dict(data.get("sata_version")).get("string"))
+    if protocol == "NVMe":
+        drive_type = "nvme"
+    elif rotation is not None and rotation > 0:
+        drive_type = "hdd"
+    elif rotation == 0:
+        drive_type = "sata_ssd" if sata and sata.startswith("SATA") else "ssd"
+    else:
+        drive_type = None
+    manufacturer = smart_text(data.get("manufacturer"))
+    vendor = smart_text(data.get("vendor"))
+    # Generic SCSI bridge/protocol labels are not a manufacturer's identity.
+    if manufacturer is None and vendor and vendor.upper() not in ("ATA", "SATA", "SCSI", "NVME", "USB"):
+        manufacturer = vendor
+    return dict(model=smart_text(data.get("model_name")) or smart_text(data.get("product")),
+                manufacturer=manufacturer, drive_type=drive_type, protocol=protocol,
+                capacity_bytes=smart_number(smart_dict(data.get("user_capacity")).get("bytes"), counter=True) or None,
+                nvme_total_capacity_bytes=smart_number(data.get("nvme_total_capacity"), counter=True) or None,
+                firmware_version=smart_text(data.get("firmware_version")) or smart_text(data.get("revision")))
+
+
 def smart_temperature_threshold(data, name):
     """Older smartctl versions expose NVMe Identify limits only in text."""
     limits = smart_dict(data.get("nvme_composite_temperature_threshold"))
@@ -426,6 +459,7 @@ def smart_observation(data, row, returncode):
         row["status"] = "skipped_or_unknown"
         return problems, True
 
+    row.update(smart_hardware(data))
     sensors = nvme.get("temperature_sensors")
     # Keep positional NVMe sensor numbers, including absent intermediate sensors.
     sensors = [smart_number(v) for v in sensors[:8]] if isinstance(sensors, list) else None

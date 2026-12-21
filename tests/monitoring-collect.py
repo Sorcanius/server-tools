@@ -73,6 +73,18 @@ class Collect(unittest.TestCase):
         self.assertEqual(list(c.mounts(r"1 0 8:1 / /foo\040bar rw - ext4 /dev/sda rw", {"ext4"})),
                          [("/foo bar", "ext4", "/dev/sda", False)])
 
+    def test_filesystem_violation_threshold_and_target(self):
+        mount = "1 0 8:1 / /example rw - ext4 /dev/sda rw"
+        limits = {"filesystem_used_percent": {"warning": 80, "error": 90, "critical": 95},
+                  "inode_used_percent": {"warning": 80, "error": 90, "critical": 95}}
+        result = subprocess.CompletedProcess([], 0, "4096 100 8 8 100 3")
+        with patch.object(Path, 'read_text', return_value=mount), patch.object(c, 'cmd', return_value=result):
+            data, problems, status = c.filesystem('system', {'filesystem_types': '["ext4"]'}, limits)
+        self.assertEqual(status, 'ok')
+        self.assertEqual(problems, [
+            dict(metric='filesystem_used_percent', severity='error', value=92, threshold=90, target='/example'),
+            dict(metric='inode_used_percent', severity='critical', value=97, threshold=95, target='/example')])
+
     def test_service(self):
         for sub in ("running", "exited"):
             self.assertIsNone(c.service_severity("active", "active", sub, "loaded"))
@@ -226,6 +238,47 @@ class Collect(unittest.TestCase):
         self.assertIsNone(row["media_errors"])
         for data, code in (({}, 0), ([], 0), ({}, -9)):
             self.assertEqual(c.smart_observation(data, {"device": "/dev/sdb"}, code), ([], True))
+
+    def test_smart_hardware_identification(self):
+        nvme = self.smart_sample(device={"protocol": "NVMe"}, model_name=" Example NVMe ",
+                                 firmware_version="1.0", user_capacity={"bytes": 1000000000000},
+                                 nvme_total_capacity=2000000000000, model_family="Not a manufacturer")
+        row = {"device": "/dev/nvme0n1"}
+        c.smart_observation(nvme, row, 0)
+        self.assertEqual(row["model"], "Example NVMe")
+        self.assertIsNone(row["manufacturer"])
+        self.assertEqual(row["drive_type"], "nvme")
+        self.assertEqual(row["protocol"], "NVMe")
+        self.assertEqual(row["capacity_bytes"], 1000000000000)
+        self.assertEqual(row["nvme_total_capacity_bytes"], 2000000000000)
+        self.assertEqual(row["firmware_version"], "1.0")
+        self.assertEqual(row["temperature_c"], 57)
+        self.assertNotIn("serial_number", row)
+        for rate, sata, expected in ((7200, {}, "hdd"), (0, {"string": "SATA 3.3"}, "sata_ssd"),
+                                     (0, {}, "ssd"), (None, {}, None)):
+            data = {"smart_status": {"passed": True}, "device": {"protocol": "ATA"},
+                    "rotation_rate": rate, "sata_version": sata, "model_name": "Example drive",
+                    "firmware_version": "2", "user_capacity": {"bytes": 500000000000}}
+            row = {"device": "/dev/sda"}
+            c.smart_observation(data, row, 0)
+            self.assertEqual(row["drive_type"], expected)
+            self.assertEqual(row["capacity_bytes"], 500000000000)
+        data = {"smart_status": {"passed": True}, "device": {"protocol": "SCSI"},
+                "vendor": "Example Vendor", "product": "Example Disk", "revision": "A1"}
+        row = {"device": "/dev/sdb"}
+        c.smart_observation(data, row, 0)
+        self.assertEqual((row["manufacturer"], row["model"], row["firmware_version"]),
+                         ("Example Vendor", "Example Disk", "A1"))
+        for vendor in ("ATA", "NVMe", None):
+            row = {"device": "/dev/sdb"}
+            c.smart_observation({"smart_status": {"passed": True}, "vendor": vendor,
+                                 "model_name": "bad\nmodel", "rotation_rate": False,
+                                 "user_capacity": {"bytes": True}, "firmware_version": "x" * 257}, row, 0)
+            for key in ("manufacturer", "model", "drive_type", "capacity_bytes", "firmware_version"):
+                self.assertIsNone(row[key])
+        row = {"device": "/dev/sdb"}
+        c.smart_observation({"model_name": "Standby device"}, row, 0)
+        self.assertNotIn("model", row)
 
     def test_smart_device_probe_selection_and_no_wakeup(self):
         settings = {"smart_devices": '["/dev/nvme0","/dev/sda","/dev/tty0"]'}
