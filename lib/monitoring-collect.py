@@ -530,7 +530,7 @@ def smart(sc, settings, thresholds):
                 raise ValueError("Not a supported disk device")
             # Extended read-only statistics; no tests, scans or disk changes.
             # -n standby,0 preserves the no-wakeup behavior where supported.
-            r = cmd([binary, "-j=o", "-x", "-n", "standby,0", device], 8)
+            r = cmd([binary, "--json=o", "-x", "-n", "standby,0", device], 8)
             data = json.loads(r.stdout)
             detected, incomplete = smart_observation(data, row, r.returncode)
             problems.extend(detected)
