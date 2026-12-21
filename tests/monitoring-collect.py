@@ -205,6 +205,17 @@ class Collect(unittest.TestCase):
         c.smart_observation(data, row, 0)
         self.assertEqual((row["temperature_warning_threshold_c"], row["temperature_critical_threshold_c"]), (75, 85))
 
+    def test_smart_structured_identify_temperature_limits(self):
+        data = self.smart_sample(temperature={"current": 42, "op_limit_max": 65,
+                                              "critical_limit_max": 75})
+        row = {"device": "/dev/nvme0n1"}
+        problems, partial = c.smart_observation(data, row, 0)
+        self.assertEqual(row["temperature_c"], 42)
+        self.assertEqual(row["temperature_warning_threshold_c"], 65)
+        self.assertEqual(row["temperature_critical_threshold_c"], 75)
+        self.assertEqual(problems, [])
+        self.assertFalse(partial)
+
     def test_smart_ata_and_missing_fields(self):
         data = {"smart_status": {"passed": True},
                 "temperature": {"current": 32, "op_limit_max": 60, "op_limit_min": 0,
@@ -295,8 +306,9 @@ class Collect(unittest.TestCase):
         self.assertEqual([r["status"] for r in data["disks"]], ["ok", "skipped_or_unknown", "unknown"])
         self.assertEqual(problems, [])
         self.assertEqual(command.call_count, 2)
+        # smartctl 7.5 rejects the equals sign in the short form -j=o.
         for call, device in zip(command.call_args_list, ("/dev/nvme0", "/dev/sda")):
-            self.assertEqual(call.args, (["/usr/sbin/smartctl", "-j=o", "-x", "-n", "standby,0", device], 8))
+            self.assertEqual(call.args, (["/usr/sbin/smartctl", "--json=o", "-x", "-n", "standby,0", device], 8))
         with patch.object(c, "cmd") as command:
             self.assertEqual(c.smart("system", {"smart_devices": "[]"}, {}), ({"disks": []}, [], "not_configured"))
             command.assert_not_called()
