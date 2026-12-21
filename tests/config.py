@@ -193,6 +193,9 @@ class PlanCacheFilesystemTests(unittest.TestCase):
             groups = local / 'scheduler-groups.conf'
             groups.write_text('base=enabled\nmonitoring=lxc\n')
             groups.chmod(0o600)
+            identity = local / 'device-id'
+            identity.write_text('12345678-1234-4234-8234-123456789abc\n')
+            identity.chmod(0o600)
             cache = local / 'plan.json'
             with patch.multiple(scheduler, ROOT=repo, JOBS=repo / 'config/jobs.conf',
                                 SETTINGS=repo / 'config/scheduler.conf', LOCAL=local,
@@ -206,6 +209,16 @@ class PlanCacheFilesystemTests(unittest.TestCase):
                 inode = cache.stat().st_ino
                 self.assertEqual(scheduler.read_plan(cached=True), original)
                 self.assertEqual(cache.stat().st_ino, inode)
+                identity.chmod(0o644)
+                with self.assertRaises(scheduler.cfg.ConfigError):
+                    scheduler.read_plan(cached=True)
+                identity.chmod(0o600)
+                identity.unlink()
+                with self.assertRaises(scheduler.cfg.ConfigError):
+                    scheduler.read_plan(cached=True)
+                identity.write_text('12345678-1234-4234-8234-123456789abc\n')
+                identity.chmod(0o600)
+                self.assertEqual(scheduler.read_plan(cached=True), original)
                 groups.chmod(0o644)
                 with self.assertRaises(scheduler.cfg.ConfigError):
                     scheduler.read_plan(cached=True)
