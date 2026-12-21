@@ -131,7 +131,9 @@ Der systemd-Scheduler wertet die Cron-Zeitpläne aus und schläft bis zum nächs
 
 Zeitpläne und Standard-Delays liegen zentral im Repository. Lokale Geräte dürfen definierte Werte unter `/etc/server-tools/scheduler/` überschreiben. Die lokale Konfiguration entscheidet außerdem, welche Job-Gruppen ein Gerät akzeptiert.
 
-Aktuelle zentrale Defaults:
+Seit der Entscheidung vom 2026-12-21 ist die automatische gerätebezogene Startverzögerung zentral aktiviert. Aktive lokale numerische Job-Overrides behalten Vorrang; mit `automatic_delay_enabled=false` im lokalen `scheduler.conf` gelten wieder die zentralen numerischen Delays. Details: [Scheduler](scheduler/README.md).
+
+Zentrale Zeitpläne und numerische Fallback-Delays (bei deaktivierter Automatik):
 
 - Debian-Update: täglich 04:00 Uhr, zufälliger Delay bis 7200 s; dadurch effektiver Start zwischen 04:00 und 06:00 Uhr.
 - Mount-Check: stündlich, zufälliger Delay bis 300 s.
