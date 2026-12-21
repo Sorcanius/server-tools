@@ -49,11 +49,15 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans), {})
 
     def test_read_resolves_and_validates_profiles(self):
-        def read(profile, override='', smart='["/dev/sda"]'):
+        def read(profile, override='', smart='["/dev/sda"]', delay_override=None):
             def secure(file, **kwargs):
                 file = Path(file)
                 if file in (sc.JOBS, sc.SETTINGS, sc.MONITORING):
                     return file.read_text(), None
+                if file == sc.IDENTITY:
+                    return '12345678-1234-4234-8234-123456789abc', None
+                if file == sc.LOCAL / 'scheduler.conf':
+                    return delay_override, None
                 if file.name == 'scheduler-groups.conf':
                     return 'monitoring=' + profile, None
                 if file.name == 'jobs.local.conf':
@@ -70,8 +74,12 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(rc, 0, error)
             data = json.loads(output)
             self.assertEqual(data['monitoring_profile'], profile)
+            self.assertEqual(data['delay_plans']['monitoring-cpu']['source'], 'auto')
             self.assertEqual('monitoring-proxmox' in data['launch_tokens'], profile == 'proxmox')
             self.assertEqual('monitoring-smart' in data['launch_tokens'], profile in ('enabled', 'proxmox'))
+        rc, output, error = read('lxc', delay_override='automatic_delay_enabled=false')
+        self.assertEqual(rc, 0, error)
+        self.assertEqual(json.loads(output)['delay_plans']['monitoring-cpu']['source'], 'legacy')
         rc, output, _ = read('lxc', 'monitoring-smart.enabled=true\nmonitoring-system.failed_units=yes')
         self.assertEqual(rc, 0)
         self.assertIn('monitoring-smart', json.loads(output)['launch_tokens'])
