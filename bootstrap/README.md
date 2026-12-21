@@ -55,8 +55,9 @@ tail -n 50 /var/log/server-tools/launcher.log
 - setup-mqtt-env.sh: kompatibler manueller Einstieg für den Abgleich von mqtt.env (Python 3 erforderlich).
 - apply-permissions.sh / apply-permissions.py: prüfen die endgültige Least-Privilege-Richtlinie bei jedem vollständigen Bootstrap-Abgleich und korrigieren nur Abweichungen.
 - maintenance.py: entscheidet anhand von Dateimetadaten über die Fälligkeit des vollständigen Bootstrap-Abgleichs.
+- launcher-update.py: gemeinsamer, gesperrter Installationspfad für den Launcher und die unabhängige Konfigurationsbibliothek.
 
-Der Launcher wird nicht automatisch selbst aktualisiert. GitHub und der Repository-Schreibzugriff sind bewusst Vertrauensinstanzen; keine manuelle Commit-Signatur erforderlich. Vor der ersten Aktualisierung auf diese Version den bestehenden Checkout und seine Eltern auf Root-Eigentum und fehlende Gruppen-/Fremdschreibrechte prüfen. Nach einer Änderung des versionierten Launchers erfolgt die bewusste Aktualisierung mit `manage-server-tools.sh launcher-update`. Der Dispatcher ergänzt fehlende Scheduler-Gruppen auskommentiert mit deaktiviertem Default, gleicht Credential-Vorlagen als Daten ab, erzwingt die Berechtigungsrichtlinie und richtet die verwalteten systemd-Units ein. Logrotation und gemeinsamer Konfigurationsabgleich sind implementiert.
+GitHub und der Repository-Schreibzugriff sind bewusst Vertrauensinstanzen; keine manuelle Commit-Signatur erforderlich. Vor der ersten Aktualisierung auf diese Version den bestehenden Checkout und seine Eltern auf Root-Eigentum und fehlende Gruppen-/Fremdschreibrechte prüfen. Seit der Entscheidung vom 2026-12-21 wird der Launcher beim Bootstrap-Abgleich standardmäßig automatisch aktualisiert. Der ausdrückliche Befehl `manage-server-tools.sh launcher-update` bleibt erhalten. Der Dispatcher ergänzt fehlende Scheduler-Gruppen auskommentiert mit deaktiviertem Default, gleicht Credential-Vorlagen als Daten ab, erzwingt die Berechtigungsrichtlinie und richtet die verwalteten systemd-Units ein. Logrotation und gemeinsamer Konfigurationsabgleich sind implementiert.
 
 ### Dauerhafter Scheduler und getrennte Wartung (Entscheidung 2026-12-20)
 
@@ -66,7 +67,7 @@ Vor einem Git-Checkout-Wechsel hält der Launcher die exklusive Repository-Sperr
 
 #### Migration und Rückkehr zu älterem Release
 
-Ein bestehender Launcher kann die neue Version abholen, aber die neue Unit noch nicht betreiben. Der erste Sync kann daher mit `launcher-update required` enden. Nach Prüfung des ausgecheckten Branches und der Revision:
+Ein alter Cron-Launcher kann die neue Version abholen und ihren Dispatcher ausführen. Dieser kann den installierten Launcher vor der systemd-Migration ersetzen. Bei Altinstallationen ist auch eine einmalige manuelle Aktualisierung zulässig; insbesondere bei einer bereits unterbrochenen Migration oder abgeschalteter Automatik. Nach Prüfung des ausgecheckten Branches und der Revision:
 
 ```bash
 bash /opt/server-tools/bootstrap/manage-server-tools.sh launcher-update
@@ -75,7 +76,7 @@ systemctl status server-tools-scheduler.service server-tools-maintenance.timer -
 journalctl -u server-tools-scheduler.service -n 40 --no-pager
 ```
 
-Der zweite Sync installiert und aktiviert die Units. Vorhandene lokale Job- und Sync-Konfigurationen sowie der nominale Slot-/Pending-State bleiben erhalten. Ein unbekannter Cron-Eintrag oder eine fremde Unit wird nicht überschrieben; in diesem Fall ist manuelle Prüfung erforderlich.
+Der Sync installiert und aktiviert die Units. Der alte verwaltete Cron-Eintrag bleibt bestehen, bis der Wartungstimer erfolgreich gestartet und als aktiv geprüft wurde. Vorhandene lokale Job- und Sync-Konfigurationen sowie der nominale Slot-/Pending-State bleiben erhalten. Ein unbekannter Cron-Eintrag oder eine fremde Unit wird nicht überschrieben; in diesem Fall ist manuelle Prüfung erforderlich.
 
 Bei ausdrücklich gewähltem älterem Branch ohne `scheduler/daemon.py` deaktiviert der neue Launcher nach dem Sync die verwalteten Scheduler-/Wartungsunits und stellt den früheren Framework-Cron-Eintrag wieder her, bevor der alte Dispatcher startet. Anschließend den zu diesem Checkout gehörenden Launcher mit `launcher-update` übernehmen. Keine zwei aktiven Scheduler, keine automatische Release-Rückstufung. Ein manueller Sync kann bei laufenden Jobs durch die Repository-Sperre abgelehnt werden; später wiederholen.
 
@@ -85,18 +86,29 @@ Bei ausdrücklich gewähltem älterem Branch ohne `scheduler/daemon.py` deaktivi
 
 Der installierte Launcher nutzt eine unabhängig installierte Kopie der gemeinsamen Konfigurationsbibliothek.
 
-Seit der Entscheidung vom 2026-12-20 prüft der Dispatcher beim vollständigen Bootstrap-Abgleich, ob der installierte Launcher und die installierte Bibliothek ihren Dateien im aktuellen Checkout entsprechen. Fehlende, nicht verifizierbare oder abweichende Komponenten werden als `warning` unter `server-tools-launcher` gemeldet (`stage=launcher-version`, `error_code=LAUNCHER_OUTDATED`, `exit_code=0`). Der bestehende Incident-State begrenzt identische MQTT-Versuche auf einmal je 900 Sekunden, sofern ein Abgleich stattfindet. Sobald beide Komponenten wieder übereinstimmen, wird beim nächsten vollständigen Abgleich `success` mit `error_code=FRAMEWORK_RECOVERED` und `recovered_error_code=LAUNCHER_OUTDATED` gesendet. Der Versionshinweis allein stoppt keine Jobs und ändert weder Launcher noch Bibliothek. Ein tatsächlich inkompatibler Launcher kann weiterhin den Scheduler-Start mit `SCHEDULER_FAILED` verhindern. Die Prüfung benötigt keinen zusätzlichen periodischen Job.
+Seit der Entscheidung vom 2026-12-21 ersetzt die automatische Aktualisierung die frühere reine Versionswarnung als Standard. Der Dispatcher nutzt den bereits verifizierten Checkout unter gemeinsamer Repository-Sperre und der vom aufrufenden Launcher gehaltenen Launcher-Sperre. Es gibt keinen zusätzlichen Git-Fetch, Timer, rekursiven Launcher-Aufruf oder automatischen Branchwechsel. Bei identischen installierten Komponenten bleibt es beim einfachen Versionsvergleich; der Updateprozess wird nur bei einer Abweichung gestartet. Überlappende periodische Wartungsaufrufe werden ohne Fehler beendet; ausdrücklich angeforderte Aufrufe melden eine belegte Launcher-Sperre.
 
-Nach einer Änderung des Launchers oder der Bibliothek:
+- Nur die installierte Bibliothek und der Launcher werden angepasst (root:root, 0600/0700). Unveränderte Komponenten werden nicht neu geschrieben. Der Checkout muss mit dem lokalen Remote-Tracking-Ref übereinstimmen, die Quellinhalte müssen mit HEAD identisch sein; unvollständige Checkouts, unsichere Pfade/Links und ungültige Kandidaten werden abgelehnt.
+- Beide Komponenten werden vor dem Austausch vorbereitet und syntaktisch überprüft. Die stabile Konfigurations-CLI (`launcher-branch`, `launcher-settings` mit drei numerischen Feldern) muss funktionieren und zwischen aufeinanderfolgenden Releases kompatibel bleiben. Automatisch wird zusätzlich die tatsächliche lokale Sync-Konfiguration geprüft.
+- Die vorherige Generation wird als root-only JSON-Datei `/var/lib/server-tools/bootstrap/launcher-backup.json` gesichert; beide Dateien werden einzeln atomar ersetzt, Helper zuerst. Bei einem normalen Austauschfehler wird die vorherige Version wiederhergestellt, soweit das Dateisystem dies zulässt. Ein Stromausfall oder SIGKILL zwischen den beiden Ersetzungen ist keine atomare Paartransaktion; die kompatible CLI erlaubt dem alten Launcher, den nächsten Abgleich auszuführen. Bei nicht behebbaren Fehlern ist die manuelle Reparatur aus dem vertrauenswürdigen Checkout erforderlich. Die Sicherung ist kein automatischer Branch-/Repository-Rollback.
+- Ein abgebrochener Updateversuch meldet `LAUNCHER_UPDATE_FAILED` (Stage `launcher-update`), eine weiterhin abweichende Installation `LAUNCHER_OUTDATED` (Stage `launcher-version`). Erfolgreicher Abgleich beendet die zugehörigen zuvor gemeldeten Incidents über die vorhandene Recovery-Schnittstelle. Fehlgeschlagene Wartung wird nicht als erfolgreich gecacht.
+- Bereits laufender Launcher-Code beendet den begonnenen Aufruf; der nächste Start verwendet die installierte neue Version. Der Scheduler startet über den installierten Launcher.
+
+Lokaler Opt-out in `/etc/server-tools/config/sync.conf`:
+
+```ini
+automatic_launcher_update=false
+```
+
+Der manuelle Befehl aktualisiert unabhängig von dieser Einstellung. Bei bewusst gewähltem älterem Checkout ohne automatische Updatefunktion gilt dessen eigene dokumentierte Updateprozedur.
 
 ```bash
-bash /opt/server-tools/bootstrap/manage-server-tools.sh sync
 bash /opt/server-tools/bootstrap/manage-server-tools.sh launcher-update
 bash /opt/server-tools/bootstrap/manage-server-tools.sh check-config
 bash /opt/server-tools/bootstrap/manage-server-tools.sh sync
 ```
 
-Wenn die Sync-Konfiguration ungültig ist, kann der bereits aktualisierte Launcher ausdrücklich einmalig mit Wiederherstellungswerten synchronisieren: `/usr/local/sbin/server-tools-launcher --repair-sync`. Dies ändert keine lokalen Overrides und umgeht keine Sicherheits- oder Authentifizierungsprüfungen. Der Launcher wird weiterhin nicht automatisch aktualisiert. Details: [Konfigurationsstandard](../docs/configuration-standard.md).
+Wenn die Sync-Konfiguration ungültig ist, kann der bereits aktualisierte Launcher ausdrücklich einmalig mit Wiederherstellungswerten synchronisieren: `/usr/local/sbin/server-tools-launcher --repair-sync`. Dies ändert keine lokalen Overrides und umgeht keine Sicherheits- oder Authentifizierungsprüfungen. Details: [Konfigurationsstandard](../docs/configuration-standard.md).
 
 
 ## Release-Kanäle
@@ -131,8 +143,7 @@ Die Branch-Auswahl erfolgt ausschließlich über sync.conf. Ohne aktiven
 branch-Eintrag gilt main. Bei --repair-sync wird einmalig main verwendet;
 lokale Einstellungen bleiben erhalten.
 
-Launcher und Bibliothek müssen ausdrücklich gemeinsam mit launcher-update
-aktualisiert werden. Eine Neuinstallation beginnt auf main.
+Launcher und Bibliothek werden gemeinsam automatisch oder ausdrücklich mit launcher-update aktualisiert. Eine Neuinstallation beginnt auf main.
 
 Offline-Tests:
 ```bash

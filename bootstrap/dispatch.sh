@@ -52,10 +52,22 @@ publish_checkout_metadata() (
     publish_value "$public/branch" "$branch" && publish_value "$public/revision" "$revision"
 )
 framework_step checkout-metadata CHECKOUT_METADATA_FAILED "Checkout metadata publication failed" publish_checkout_metadata
-# Check installed components after syncing and publishing the actual revision,
-# even when an older launcher cannot start the current scheduler runtime.
-# A version mismatch alone does not fail dispatch or modify installed files.
-framework_launcher_status /usr/local/sbin/server-tools-launcher /usr/local/lib/server-tools/config.py
+# The parent launcher already owns launcher.lock and passes the shared
+# repository lock. Do not call manage-server-tools.sh (would lock recursively).
+# Preserve the existing cheap comparison on the common unchanged path;
+# neither an updater process nor extra Git commands are needed in that case.
+if _framework_launcher_matches /usr/local/sbin/server-tools-launcher "$repo/bootstrap/server-tools-launcher.sh" 700 &&
+   _framework_launcher_matches /usr/local/lib/server-tools/config.py "$repo/lib/config.py" 600; then
+    framework_recovery launcher-update
+    framework_recovery launcher-version
+else
+    if ! framework_step launcher-update LAUNCHER_UPDATE_FAILED "Automatic launcher update failed" \
+        /usr/bin/python3 -I -B "$repo/bootstrap/launcher-update.py" automatic; then
+        framework_launcher_status /usr/local/sbin/server-tools-launcher /usr/local/lib/server-tools/config.py
+        exit 1
+    fi
+    framework_launcher_status /usr/local/sbin/server-tools-launcher /usr/local/lib/server-tools/config.py
+fi
 # The helper records metadata only; missing/changed files, checkout changes,
 # failed maintenance and periodic revalidation all force a full pass.
 maintenance=$(/usr/bin/python3 -I -B "$repo/bootstrap/maintenance.py" check) || maintenance=

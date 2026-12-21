@@ -178,29 +178,8 @@ update_launcher(){
   flock -x 9
   flock -s 8
   safe_checkout
-  [[ -f "$target/bootstrap/server-tools-launcher.sh" && -f "$target/lib/config.py" ]] || die "Launcher sources unavailable"
-  safe_path /usr/local/lib
-  if [[ -e "$config_dir" || -L "$config_dir" ]]; then
-   safe_path "$config_dir"
-   [[ -d "$config_dir" ]] || die "Invalid installed library directory"
-  fi
-  install -d -o root -g root -m 700 "$config_dir"
-  if [[ -e "$config_dir/config.py" || -L "$config_dir/config.py" ]]; then
-   safe_path "$config_dir/config.py"
-   [[ -f "$config_dir/config.py" && $(stat -c %h "$config_dir/config.py") == 1 ]] || die "Invalid installed library"
-  fi
-  /usr/bin/bash -n "$target/bootstrap/server-tools-launcher.sh"
-  /usr/bin/python3 -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$target/lib/config.py"
-  tmp_launcher=$(mktemp /usr/local/sbin/.server-tools-launcher.XXXXXX)
-  tmp_library=$(mktemp "$config_dir/.config.XXXXXX")
-  trap 'rm -f -- "$tmp_launcher" "$tmp_library"' EXIT
-  install -o root -g root -m 600 "$target/lib/config.py" "$tmp_library"
-  install -o root -g root -m 700 "$target/bootstrap/server-tools-launcher.sh" "$tmp_launcher"
-  # Publish the compatible helper first; both replacements are atomic.
-  mv -fT -- "$tmp_library" "$config_dir/config.py"
-  mv -fT -- "$tmp_launcher" "$launcher"
+  /usr/bin/python3 -I -B "$target/bootstrap/launcher-update.py" manual
  ) 9>/run/server-tools/locks/launcher.lock 8<>/run/server-tools/locks/repository.lock
- echo "Launcher and configuration library updated: $launcher"
 }
 install_all(){
  local mode repo

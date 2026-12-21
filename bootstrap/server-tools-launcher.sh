@@ -110,7 +110,9 @@ install -d -m 755 -o root -g root "$runtime"
 install -d -m 700 -o root -g root "$runtime/locks" "$state"
 exec 9>"$runtime/locks/launcher.lock"
 if ! flock -n 9; then
- [[ ${1:-} == "" ]] && exit 0
+ # An overlapping periodic trigger is not a failure; the running launcher
+ # owns maintenance. Explicit operator requests still report a busy lock.
+ [[ ${1:-} == "" || ${1:-} == --maintenance ]] && exit 0
  die "Launcher busy; retry"
 fi
 if [[ ${1:-} != --check-config ]]; then rm -f -- "$gate"; fi

@@ -35,6 +35,7 @@ ROOT_EXEC = (
 ROOT_READ = (
     'bootstrap/apply-permissions.py',
     'bootstrap/maintenance.py',
+    'bootstrap/launcher-update.py',
     'jobs/monitoring-proxmox/collect.py',
     'config/base-packages.conf',
     'config/jobs.conf',

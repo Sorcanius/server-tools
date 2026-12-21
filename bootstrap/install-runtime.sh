@@ -52,11 +52,12 @@ for name in "${units[@]}"; do
     changed=1
 done
 if (( changed )); then systemctl daemon-reload; fi
-# Stop the old trigger before starting the service; launcher.lock serializes
-# an already queued cron invocation. No legacy scheduler in this checkout.
-rm -f -- "$cron"
+# Preserve the old trigger until the new timer is active. launcher.lock
+# serializes queued Cron/timer calls; there is no legacy scheduler in this checkout.
 systemctl enable server-tools-maintenance.timer
-systemctl start --no-block server-tools-maintenance.timer
+systemctl start server-tools-maintenance.timer
+systemctl is-active --quiet server-tools-maintenance.timer
+rm -f -- "$cron"
 # The ready stamp is published only after bootstrap and unit installation.
 ready=/run/server-tools/locks/scheduler-ready
 tmp=$(mktemp /run/server-tools/locks/.scheduler-ready.XXXXXX)

@@ -40,7 +40,7 @@ Without `--apply`, the tool shows the proposed payload only. The optional expect
 
 ## Launcher-Reparatur
 
-Manueller Abgleich des unabhängig installierten Launchers und der Konfigurationsbibliothek nach einer Framework-Migration. Standardmäßig rein lesend; --apply ist für die Reparatur erforderlich. Kein Scheduler-Job und kein automatisches Launcher-Update.
+Manueller Abgleich des unabhängig installierten Launchers und der Konfigurationsbibliothek nach einer Framework-Migration. Standardmäßig rein lesend; --apply ist für die Reparatur erforderlich. Das Werkzeug selbst ist kein Scheduler-Job; der reguläre Dispatcher hat einen separaten automatischen Abgleich.
 
 ```bash
 bash /opt/server-tools/tools/launcher-repair/repair.sh

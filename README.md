@@ -70,7 +70,7 @@ Lokale Pfade:
 - /var/log/server-tools/ — Logs
 - /run/server-tools/ — flüchtige Sperren und CPU-Referenzmessung
 
-Der dauerhafte systemd-Dienst `server-tools-scheduler.service` plant und startet die fachlichen Jobs in unabhängigen transienten Units. Der getrennte Wartungstimer ruft den installierten Launcher zu einem leichten minütlichen Fälligkeitscheck auf. Der vollständige Launcher synchronisiert den ausgewählten Branch standardmäßig alle 3600 Sekunden, führt den Bootstrap-Abgleich bei Fälligkeit oder bei geänderter Sync-Konfiguration durch und startet den Scheduler nach erfolgreicher Vorbereitung. Lokale Sync-Einstellungen haben Vorrang. Der Launcher aktualisiert sich nicht selbst. Unsichere oder unbekannte Checkouts werden nicht automatisch gelöscht.
+Der dauerhafte systemd-Dienst `server-tools-scheduler.service` plant und startet die fachlichen Jobs in unabhängigen transienten Units. Der getrennte Wartungstimer ruft den installierten Launcher zu einem leichten minütlichen Fälligkeitscheck auf. Der vollständige Launcher synchronisiert den ausgewählten Branch standardmäßig alle 3600 Sekunden, führt den Bootstrap-Abgleich bei Fälligkeit oder bei geänderter Sync-Konfiguration durch und startet den Scheduler nach erfolgreicher Vorbereitung. Lokale Sync-Einstellungen haben Vorrang. Seit der Entscheidung vom 2026-12-21 gleicht der Dispatcher bei der vollständigen Wartung auch den installierten Launcher und dessen Konfigurationsbibliothek mit dem synchronisierten Checkout ab. Mit `automatic_launcher_update=false` in der lokalen `sync.conf` lässt sich diese Automatik deaktivieren. Der manuelle Update-Befehl bleibt verfügbar. Unsichere oder unbekannte Checkouts werden nicht automatisch gelöscht.
 
 ## Release-Kanäle und Framework-Prüfung
 

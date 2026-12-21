@@ -20,7 +20,7 @@ LEGACY = '* * * * * root /usr/local/sbin/server-tools-launcher >> /var/log/serve
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         # A non-world-writable parent is required by the real safe_path.
-        self.temp = tempfile.TemporaryDirectory(dir='/root', prefix='server-tools-test-')
+        self.temp = tempfile.TemporaryDirectory(dir=Path.home(), prefix='server-tools-test-')
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         for directory in ('etc/systemd/system', 'etc/cron.d', 'run/systemd/system',
@@ -58,7 +58,11 @@ class RuntimeTests(unittest.TestCase):
         prefix = '''
         systemctl() {
             printf '%s\\n' "$*" >> "$TEST_ROOT/calls"
-            if [[ "$*" == "start --no-block server-tools-scheduler.service" ]]; then
+            if [[ "$*" == "start server-tools-maintenance.timer" ]]; then
+                [[ ! -e "$TEST_ROOT/fail-timer" ]]
+            elif [[ "$*" == "is-active --quiet server-tools-maintenance.timer" ]]; then
+                [[ ! -e "$TEST_ROOT/fail-timer-active" ]]
+            elif [[ "$*" == "start --no-block server-tools-scheduler.service" ]]; then
                 [[ ! -e "$TEST_ROOT/etc/cron.d/server-tools" &&
                    -f "$TEST_ROOT/run/server-tools/locks/scheduler-ready" ]]
             elif [[ "$*" == "enable --now cron" ]]; then
@@ -102,6 +106,24 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotEqual(self.run_shell(self.map_paths(INSTALL), False).returncode, 0)
         self.assertTrue((self.base / 'etc/cron.d/server-tools').exists())
         self.assertFalse((self.base / 'calls').exists())
+
+    def test_timer_failure_retains_cron(self):
+        for failure in ('fail-timer', 'fail-timer-active'):
+            marker = self.write(failure, '')
+            self.assertNotEqual(self.run_shell(self.map_paths(INSTALL), False).returncode, 0)
+            self.assertTrue((self.base / 'etc/cron.d/server-tools').exists())
+            self.assertFalse((self.base / 'run/server-tools/locks/scheduler-ready').exists())
+            marker.unlink()
+        self.run_shell(self.map_paths(INSTALL))
+        self.assertFalse((self.base / 'etc/cron.d/server-tools').exists())
+
+    def test_periodic_lock_contention_is_not_failure(self):
+        lock = LAUNCHER[LAUNCHER.index('if ! flock -n 9; then'):
+                        LAUNCHER.index('if [[ ${1:-} != --check-config') ]
+        script = 'flock(){ return 1; }\ndie(){ exit 1; }\n' + lock + 'exit 42\n'
+        for argument, expected in (('', 0), ('--maintenance', 0), ('--sync-now', 1),
+                                   ('--repair-sync', 1), ('--check-config', 1)):
+            self.assertEqual(self.run_shell(script, False, argument).returncode, expected)
 
     def test_deadline_gate(self):
         (self.base / 'etc/cron.d/server-tools').unlink()
