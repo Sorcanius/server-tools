@@ -78,6 +78,26 @@ def configured_paths(value):
         raise ValueError("Invalid paths")
     return paths
 
+def configured_path_users(value, paths):
+    """Validate opt-in local identities for already configured paths."""
+    def unique_pairs(pairs):
+        result = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError("Duplicate path user")
+            result[key] = item
+        return result
+
+    users = json.loads(value, object_pairs_hook=unique_pairs)
+    if not isinstance(users, dict) or any(
+        path not in paths or not isinstance(user, str) or user == "root"
+        or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", user)
+        for path, user in users.items()
+    ):
+        raise ValueError("Invalid path_users")
+    return users
+
+
 def configured_smart_devices(value):
     """Validate explicitly selected device paths; never discover devices."""
     devices = json.loads(value)

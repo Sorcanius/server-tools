@@ -32,6 +32,11 @@ ROOT_EXEC = (
     'tools/legacy-check/legacy-check.sh',
     'tools/legacy-check/legacy-check.py',
 )
+# Public, read-only metadata helper; application accounts must be able to
+# execute it, but only root may change it (including between Git syncs).
+PUBLIC_EXEC = (
+    'lib/monitoring-path-probe.py',
+)
 ROOT_READ = (
     'bootstrap/apply-permissions.py',
     'bootstrap/maintenance.py',
@@ -138,7 +143,7 @@ def repository_policy(repo, account_gid, steam_gid):
         for filename in files:
             if filename.endswith('.sh'):
                 policy[Path(directory) / filename] = (account_gid, 0o750)
-    policy.update({repo / filename: (0, 0o755) for filename in ROOT_EXEC})
+    policy.update({repo / filename: (0, 0o755) for filename in ROOT_EXEC + PUBLIC_EXEC})
     policy.update({repo / filename: (0, 0o600) for filename in ROOT_READ})
     policy.update({repo / filename: (account_gid, mode) for filename, mode in SHARED})
     policy.update({repo / filename: (steam_gid, mode) for filename, mode in STEAM}

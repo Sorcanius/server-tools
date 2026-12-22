@@ -98,6 +98,7 @@ class Collect(unittest.TestCase):
         d = c.cfg.effective(c.DEFAULTS.read_text())
         self.assertEqual(c.json.loads(d["services"]), {})
         self.assertEqual(c.json.loads(d["paths"]), {})
+        self.assertEqual(c.json.loads(d["path_users"]), {})
         self.assertEqual(c.json.loads(d["smart_devices"]), [])
         self.assertIn("ext4", c.json.loads(d["filesystem_types"]))
 
@@ -162,6 +163,57 @@ class Collect(unittest.TestCase):
                 self.assertEqual((data, problems, status), ({"paths": []}, [], "ok"))
                 self.assertEqual(c.category(problems, status), "info")
         command.assert_not_called()
+
+    def test_path_users_configuration(self):
+        expected = {"/x": "error", "/y": "warning"}
+        self.assertEqual(c.configured_path_users('{"/x":"appuser"}', expected),
+                         {"/x": "appuser"})
+        for value in ('null', '[]', '{"/z":"appuser"}', '{"/x":"root"}',
+                      '{"/x":"#0"}', '{"/x":"0"}', '{"/x":"-u"}',
+                      '{"/x":"user name"}', '{"/x":null}', '{"/x":["appuser"]}',
+                      '{"/x":"one","/x":"two"}', '{"/x":""}'):
+            with self.subTest(value=value), self.assertRaises(c.ConfigurationError):
+                c.paths("system", {"paths": c.json.dumps(expected), "path_users": value}, {})
+
+    def test_delegated_path_probe(self):
+        target = "/configured marker with spaces"
+        settings = {"paths": c.json.dumps({target: "error", "/ordinary": "warning"}),
+                    "path_users": c.json.dumps({target: "appuser"})}
+        direct = [str(c.PATH_PROBE), "/ordinary"]
+        delegated = ["/usr/bin/sudo", "-n", "-u", "appuser", "--",
+                     str(c.PATH_PROBE), "--unprivileged", target]
+        for outcome, expected, exists in (
+                (0, "ok", True), (10, "missing", False),
+                (11, "inaccessible", None), (1, "inaccessible", None),
+                (2, "inaccessible", None), (127, "inaccessible", None),
+                (FileNotFoundError(), "inaccessible", None),
+                (PermissionError(), "inaccessible", None),
+                (subprocess.TimeoutExpired(delegated, 2), "timeout", None)):
+            response = subprocess.CompletedProcess(delegated, outcome) if isinstance(outcome, int) else outcome
+            with self.subTest(outcome=outcome), patch.object(c, "cmd", side_effect=[
+                    response, subprocess.CompletedProcess(direct, 0)]) as command:
+                data, problems, status = c.paths("system", settings, {})
+                self.assertEqual([call.args for call in command.call_args_list],
+                                 [(delegated, 2), (direct, 2)])
+                self.assertEqual(data["paths"], [
+                    dict(path=target, configured_severity="error", status=expected, exists=exists),
+                    dict(path="/ordinary", configured_severity="warning", status="ok", exists=True)])
+                self.assertEqual(problems, [] if expected == "ok" else [
+                    dict(metric="path_exists", target=target, severity="error", value=expected)])
+                self.assertEqual(status, "ok" if expected in ("ok", "missing") else "partial")
+
+    def test_path_probe_argument_and_uid_guard(self):
+        probe_spec = importlib.util.spec_from_file_location("path_probe", c.PATH_PROBE)
+        probe = importlib.util.module_from_spec(probe_spec)
+        probe_spec.loader.exec_module(probe)
+        with patch.object(probe.os, "geteuid", return_value=0), patch.object(probe.os, "stat") as lookup:
+            self.assertEqual(probe.main(["--unprivileged", "/marker"]), 11)
+            self.assertEqual(probe.main(["relative"]), 2)
+            self.assertEqual(probe.main(["/marker", "/another"]), 2)
+            lookup.assert_not_called()
+        with patch.object(probe.os, "geteuid", return_value=621), patch.object(probe.os, "stat") as lookup:
+            self.assertEqual(probe.main(["--unprivileged", "/marker"]), 0)
+            lookup.assert_called_once_with("/marker")
 
     def smart_sample(self, **overrides):
         data = {

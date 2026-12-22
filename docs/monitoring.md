@@ -83,6 +83,52 @@ The default `{}` selects no paths. Since the decision of 2026-12-19, an enabled 
 
 The read-only metadata lookup follows symlinks. Existing directories and files are accepted; it does not verify object type, mount identity, source, contents or read/write access. A directory may still exist after the loss of its underlying mount, including bind mounts passed to an LXC; use a path inside the expected data, if available, to detect that distinction. No directories or files are created; no mounts or services are repaired. Each lookup has a two-second subprocess timeout; the scheduler default timeout is 90 seconds for the complete job. As with other filesystem checks, an uninterruptible kernel operation can outlast a process timeout.
 
+### Optional path-specific identity (decision 2026-12-22)
+
+The job itself remains unprivileged. If an application account can traverse a
+restricted directory but the job account cannot, add an optional local map
+`path_users` (default `{}`) alongside the existing `paths` declaration:
+
+```ini
+paths='{"/srv/example/.marker":"error","/mnt/other":"warning"}'
+path_users='{"/srv/example/.marker":"appuser"}'
+```
+
+Only already configured paths may have an identity override. Values must be
+explicit non-root account names (ASCII letters, digits, underscores, dots or
+hyphens, beginning with a letter or underscore, at most 64 characters).
+All other paths use the usual job identity. The job neither changes ownership
+or permissions of a monitored path nor installs software or grants privileges.
+
+The operator must install sudo if necessary and add an exact local rule using
+`visudo -f /etc/sudoers.d/server-tools-path-probe`, for example:
+
+```sudoers
+server-tools ALL=(appuser) NOPASSWD: NOSETENV: /opt/server-tools/lib/monitoring-path-probe.py --unprivileged /srv/example/.marker
+```
+
+Use one exact command per approved path and identity; do not grant unrestricted
+sudo, shell/Python access, or wildcard command arguments. Escape sudoers special
+characters literally if required. The root-owned helper is executable by the
+target account, performs only one metadata lookup, follows symlinks, and
+refuses delegated execution as UID 0. No file contents or mount sources are
+read. The permission rule and target pathname belong to local administration,
+not the versioned checkout. Check the rule (after `visudo -c`) without publishing:
+
+```bash
+runuser -u server-tools -- /usr/bin/sudo -n -u appuser -- /opt/server-tools/lib/monitoring-path-probe.py --unprivileged /srv/example/.marker
+echo "$?"
+```
+
+Exit 0 means present, 10 means missing, 11 means inaccessible; other errors
+from sudo or the helper are inaccessible. A denied or unavailable delegation
+is never retried with another identity and produces the existing configured
+violation. Delegated probes have the same two-second timeout. The actual
+visible path is evaluated anew each run, not a second bind mount or cached
+marker; this is not a guarantee of filesystem identity or file contents.
+The alternate account remains local, and the observation and configuration
+snapshot retain the same existing fields and semantics.
+
 Each observation includes a row per configured path in `details.paths` (also serialized in `db.paths`): `path`, `configured_severity`, `status` and `exists` (true, false or null). Status is `ok`, `missing`, `inaccessible`, `timeout` or `unknown` (probe execution failed unexpectedly). Missing, inaccessible and timed-out paths add a `path_exists` violation with the individually configured severity and the status as value. Unknown probe results are not assumed to be missing; failed or indeterminate lookups lead to a partial collection. Healthy paths are included on every run, even when other paths are unavailable. The highest configured violation determines the observation category; a fully healthy observation is `info`. The configuration snapshot includes the active declarations with path and severity, not file content.
 
 ## CPU collector (decision 2026-12-19)

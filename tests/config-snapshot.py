@@ -114,6 +114,14 @@ class SnapshotTests(unittest.TestCase):
         self.assertTrue(jobs['monitoring-paths']['enabled'])
         self.assertEqual(jobs['monitoring-paths']['interval_s'], 300)
         self.assertEqual(data['paths'], [{'path':'/example','severity':'critical'}])
+        delegated = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+                                          '{"/example":"critical"}',
+                                          path_user_settings='{"/example":"appuser"}')
+        self.assertEqual(delegated, data)
+        with self.assertRaises(ValueError):
+            self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+                                  '{"/example":"critical"}',
+                                  path_user_settings='{"/other":"appuser"}')
         changed = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '["/example"]')
         self.assertNotEqual(data['snapshot_hash'], changed['snapshot_hash'])
         with self.assertRaises(ValueError):

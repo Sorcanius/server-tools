@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from monitoring import category, interval, violations, configured_services, configured_paths, configured_smart_devices
+from monitoring import category, interval, violations, configured_services, configured_paths, configured_path_users, configured_smart_devices
 import config as cfg
 
 PROC = Path("/proc")
@@ -231,38 +231,36 @@ def filesystem(sc, settings, thresholds):
 
 # Use a separate process to bound metadata lookups at unavailable network paths.
 # stat follows symlinks; no data is opened, read or modified.
-PATH_PROBE = """
-import os
-import sys
-try:
-    os.stat(sys.argv[1])
-except (FileNotFoundError, NotADirectoryError):
-    sys.exit(10)
-except OSError:
-    sys.exit(11)
-"""
+PATH_PROBE = ROOT / "lib/monitoring-path-probe.py"
 
 
-def path_status(path):
+def path_status(path, user=None):
+    args = [str(PATH_PROBE), path]
+    if user is not None:
+        # Exact command/arguments must be authorised locally by sudoers.
+        # Never retry with the ordinary job identity after delegated failure.
+        args = ["/usr/bin/sudo", "-n", "-u", user, "--",
+                str(PATH_PROBE), "--unprivileged", path]
     try:
-        result = cmd([sys.executable, "-I", "-B", "-c", PATH_PROBE, path], 2)
+        result = cmd(args, 2)
     except subprocess.TimeoutExpired:
         return "timeout"
     except (OSError, ValueError, subprocess.SubprocessError):
-        return "unknown"
-    return {0: "ok", 10: "missing", 11: "inaccessible"}.get(result.returncode, "unknown")
-
+        return "inaccessible" if user is not None else "unknown"
+    return {0: "ok", 10: "missing", 11: "inaccessible"}.get(
+        result.returncode, "inaccessible" if user is not None else "unknown")
 
 def paths(sc, settings, thresholds):
     try:
         expected = configured_paths(settings["paths"])
+        users = configured_path_users(settings.get("path_users", "{}"), expected)
     except (ValueError, KeyError) as exc:
         raise ConfigurationError("Invalid paths") from exc
     if not expected:
         return {"paths": []}, [], "ok"
     rows, problems, partial = [], [], False
     for target, severity in expected.items():
-        status = path_status(target)
+        status = path_status(target, users.get(target))
         exists = True if status == "ok" else False if status == "missing" else None
         rows.append(dict(path=target, configured_severity=severity, status=status, exists=exists))
         if status != "ok":
