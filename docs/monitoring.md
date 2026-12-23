@@ -154,6 +154,66 @@ By default no services or SMART devices are selected; filesystems include common
 
 Offline: python3 -B tests/monitoring-collect.py; python3 -B tests/monitoring-cpu.py; bash tests/mqtt-contract.sh; bash tests/output-contract.sh. Current inventory is deliberately minimal.
 
+## Kernel RBD mapping metadata (decision 2026-12-23)
+
+The existing 60-second `monitoring-io` job additionally captures local kernel
+RBD mapping metadata for every whole `rbdN` block device in its usual
+`block_io` sample. The collector reads only selected attributes in
+`/sys/block/rbdN` and `/sys/block/rbdN/device` as the existing unprivileged
+job account. No Ceph command, Proxmox API call, elevated permission, state file,
+new job, extra timer or separate event is required. Container-scoped I/O and
+other block devices are unchanged. Existing job enablement and cadence
+overrides remain applicable.
+
+The existing counters, device name, major/minor and event-level `boot_id`
+remain unchanged. A new optional `rbd` object is added inside the corresponding
+row in `details.block_io` and identically in the existing JSON-serialized
+`db.block_io` (`db_version: 3`; no new database projection column).
+Older observations and non-RBD devices do not contain this object.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `cluster_fsid` | string or null | Ceph cluster identity |
+| `pool`, `pool_id` | string or null | Pool name and numeric ID |
+| `namespace` | string or null | Pool namespace; empty string is the default namespace, null means unavailable |
+| `image`, `image_id` | string or null | Ceph image name and image ID |
+| `snapshot`, `snapshot_id` | string or null | Mapped snapshot name (kernel head marker retained) and ID |
+| `diskseq` | decimal string or null | Local kernel block-device generation, scoped to the node and boot |
+| `vmid_hint` | integer or null | Candidate guest ID from an exact `vm-N-disk-M` image name; not proof of guest ownership |
+| `source` | string | `node` for direct observations; `reconstructed` reserved for historically reconstructed metadata |
+| `status` | string | `ok`, `partial`, `unverified`, or `unknown`, as defined below |
+
+Pool, snapshot and disk sequence numbers are transmitted as lossless decimal
+strings. Image identity is scoped by cluster, pool and namespace; a local
+`rbdN` name or major/minor pair is reusable, not a persistent image identity.
+Different image IDs and snapshot IDs remain distinguishable.
+
+For direct node observations, the collector reads the local device number
+and disk sequence before reading its mapping attributes and checks both
+again after reading `/proc/diskstats`. Status `ok` means both endpoint
+checks agree with the counter row and all mapping attributes were readable.
+`partial` means the generation checks succeeded but at least one attribute
+is missing. `unverified` means attributes were readable and the device
+number matched at both endpoints, but disk sequence was unavailable.
+`unknown` means no mapping attributes could be read or the device changed,
+disappeared or could not be matched to the counter row. Inconsistent metadata
+is discarded, not guessed. Missing attributes are null; unavailable mapping
+metadata does not change the overall I/O collection status or remove the
+counter row. The provenance field distinguishes direct observations from
+reconstruction without requiring a second shape for historical data.
+Reconstructed metadata must preserve unavailable identifiers as null and
+must not claim a directly observed kernel generation.
+
+Local read-only check, without MQTT publication:
+
+```bash
+printf '{}\n' | runuser -u server-tools -- /usr/bin/python3 -I -B \
+    /opt/server-tools/lib/monitoring-collect.py io | jq '.block_io[]? | select(.rbd != null)'
+```
+
+Offline checks: `python3 -B tests/monitoring-collect.py` and
+`bash tests/mqtt-contract.sh`.
+
 ## SMART monitoring
 
 The default cadence remains 1800 seconds, root, with the existing 300-second

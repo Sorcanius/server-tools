@@ -162,6 +162,87 @@ def parse_disks(text, names):
     return result
 
 
+RBD_FIELDS = {
+    "cluster_fsid": "cluster_fsid",
+    "pool": "pool",
+    "pool_id": "pool_id",
+    "namespace": "pool_ns",
+    "image": "name",
+    "image_id": "image_id",
+    "snapshot": "current_snap",
+    "snapshot_id": "snap_id",
+}
+
+
+def sysfs_text(path, allow_empty=False):
+    value = optional(lambda: path.read_text().rstrip("\n"))
+    if value is None or value == "(unknown)" or (value and not value.isprintable()):
+        return None
+    return value if value or allow_empty else None
+
+
+def sysfs_uint(path):
+    # Keep kernel identifiers lossless through JSON/JavaScript consumers.
+    value = sysfs_text(path)
+    return value if value is not None and re.fullmatch(r"[0-9]+", value) else None
+
+
+def rbd_token(path):
+    dev = sysfs_text(path / "dev")
+    if dev is None or not re.fullmatch(r"[0-9]+:[0-9]+", dev):
+        return None
+    return dev, sysfs_uint(path / "diskseq")
+
+
+def empty_rbd():
+    return dict.fromkeys((*RBD_FIELDS, "diskseq", "vmid_hint")) | {
+        "source": "node", "status": "unknown"}
+
+
+def read_rbd(path):
+    token = rbd_token(path)
+    metadata = empty_rbd()
+    if token is not None:
+        for key, filename in RBD_FIELDS.items():
+            attribute = path / "device" / filename
+            metadata[key] = (sysfs_uint(attribute) if key in ("pool_id", "snapshot_id")
+                             else sysfs_text(attribute, allow_empty=key == "namespace"))
+        metadata["diskseq"] = token[1]
+        # A conventional Proxmox image name is a hint, not proof of guest ownership.
+        match = re.fullmatch(r"vm-([1-9][0-9]{0,8})-disk-[0-9]+", metadata["image"] or "")
+        if match:
+            metadata["vmid_hint"] = int(match.group(1))
+    return token, metadata
+
+
+def collect_block_io(proc, sys_block):
+    names = {p.name for p in sys_block.iterdir()
+             if not p.name.startswith(("loop", "ram", "zram"))}
+    # Bracket the existing diskstats read with local mapping-generation checks.
+    # Never discard a counter row merely because an RBD mapping is unavailable.
+    rbd = {name: read_rbd(sys_block / name) for name in sorted(names)
+           if re.fullmatch(r"rbd[0-9]+", name)}
+    disks = parse_disks((proc / "diskstats").read_text(), names)
+    for row in disks:
+        if row["name"] not in rbd:
+            continue
+        token, metadata = rbd[row["name"]]
+        current = rbd_token(sys_block / row["name"])
+        if token is None or token != current or token[0] != f'{row["major"]}:{row["minor"]}':
+            metadata = empty_rbd()
+        elif not any(metadata[key] is not None for key in RBD_FIELDS):
+            # A known local generation alone does not identify a Ceph image.
+            pass
+        elif token[1] is None:
+            metadata["status"] = "unverified"
+        elif all(metadata[key] is not None for key in RBD_FIELDS):
+            metadata["status"] = "ok"
+        else:
+            metadata["status"] = "partial"
+        row["rbd"] = metadata
+    return disks
+
+
 def io(sc, settings, thresholds):
     if sc == "unknown":
         return {}, [], "unknown"
@@ -181,9 +262,7 @@ def io(sc, settings, thresholds):
             item["addresses"] = addresses.get(item["name"])
     disks = None
     if sc == "system":
-        names = {p.name for p in Path("/sys/block").iterdir()
-                 if not p.name.startswith(("loop", "ram", "zram"))}
-        disks = parse_disks((PROC / "diskstats").read_text(), names)
+        disks = collect_block_io(PROC, Path("/sys/block"))
     psi = optional(lambda: pressure((CG / "io.pressure") if sc != "system" else PROC / "pressure/io"))
     return {"interfaces": net, "block_io": disks, "io_psi": psi}, [], "ok"
 

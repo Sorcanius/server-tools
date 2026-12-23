@@ -69,6 +69,104 @@ class Collect(unittest.TestCase):
         self.assertEqual(row["read_bytes"], 1536)
         self.assertEqual(row["write_bytes"], 3584)
 
+    def rbd_fixture(self, root):
+        sys_block = root / "sys/block"
+        proc = root / "proc"
+        proc.mkdir()
+        diskstats = ("8 0 sda 1 0 3 4 5 0 7 8 9 10 11\n"
+                     "252 0 rbd0 2 0 4 6 8 0 10 12 0 14 16\n"
+                     "252 16 rbd1 3 0 5 7 9 0 11 13 0 15 17\n"
+                     "7 0 loop0 0 0 1 0 0 0 0 0 0 0 0\n")
+        (proc / "diskstats").write_text(diskstats)
+        for name in ("sda", "rbd0", "rbd1", "loop0"):
+            (sys_block / name).mkdir(parents=True)
+        path = sys_block / "rbd0"
+        (path / "dev").write_text("252:0\n")
+        (path / "diskseq").write_text("901\n")
+        (path / "device").mkdir()
+        for key, value in {
+            "cluster_fsid": "c141c6a5-3909-4176-9f31-d0fd75a2bf28",
+            "pool": "example", "pool_id": "7", "pool_ns": "",
+            "name": "vm-123-disk-0", "image_id": "abc123",
+            "current_snap": "-", "snap_id": "18446744073709551614",
+        }.items():
+            (path / "device" / key).write_text(value + "\n")
+        return proc, sys_block, path, diskstats
+
+    def test_rbd_metadata_preserves_all_disks_and_counters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, sys_block, path, diskstats = self.rbd_fixture(Path(tmp))
+            rows = c.collect_block_io(proc, sys_block)
+            self.assertEqual(
+                [{k: v for k, v in row.items() if k != "rbd"} for row in rows],
+                c.parse_disks(diskstats, {"sda", "rbd0", "rbd1"}))
+            self.assertNotIn("rbd", rows[0])
+            self.assertEqual(rows[1]["rbd"], {
+                "cluster_fsid": "c141c6a5-3909-4176-9f31-d0fd75a2bf28",
+                "pool": "example", "pool_id": "7", "namespace": "",
+                "image": "vm-123-disk-0", "image_id": "abc123",
+                "snapshot": "-", "snapshot_id": "18446744073709551614",
+                "diskseq": "901", "vmid_hint": 123, "source": "node", "status": "ok",
+            })
+            self.assertEqual(rows[2]["rbd"], c.empty_rbd())
+            (path / "device/name").write_text("arbitrary-image\n")
+            (path / "device/pool_ns").write_text("example-namespace\n")
+            metadata = c.collect_block_io(proc, sys_block)[1]["rbd"]
+            self.assertEqual(metadata["namespace"], "example-namespace")
+            self.assertIsNone(metadata["vmid_hint"])
+
+    def test_rbd_partial_unverified_and_race(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, sys_block, path, _ = self.rbd_fixture(Path(tmp))
+            (path / "device/image_id").unlink()
+            metadata = c.collect_block_io(proc, sys_block)[1]["rbd"]
+            self.assertEqual(metadata["status"], "partial")
+            self.assertIsNone(metadata["image_id"])
+            self.assertEqual(metadata["image"], "vm-123-disk-0")
+            (path / "diskseq").unlink()
+            metadata = c.collect_block_io(proc, sys_block)[1]["rbd"]
+            self.assertEqual(metadata["status"], "unverified")
+            self.assertIsNone(metadata["diskseq"])
+            (path / "diskseq").write_text("901\n")
+
+            # Simulate unmap/remap with the same name and device number during diskstats.
+            original_read = Path.read_text
+            def read_with_remap(file, *args, **kwargs):
+                if file == proc / "diskstats":
+                    (path / "diskseq").write_text("902\n")
+                    (path / "device/name").write_text("vm-456-disk-0\n")
+                return original_read(file, *args, **kwargs)
+
+            with patch.object(Path, "read_text", read_with_remap):
+                row = c.collect_block_io(proc, sys_block)[1]
+            self.assertEqual(row["rbd"], c.empty_rbd())
+            self.assertEqual(row["read_bytes"], 2048)
+            self.assertEqual(c.collect_block_io(proc, sys_block)[1]["rbd"]["vmid_hint"], 456)
+            (path / "dev").write_text("252:99\n")
+            self.assertEqual(c.collect_block_io(proc, sys_block)[1]["rbd"], c.empty_rbd())
+
+    def test_rbd_attribute_permission_failure_and_container_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, sys_block, path, _ = self.rbd_fixture(Path(tmp))
+            original_read = Path.read_text
+            def read_denied(file, *args, **kwargs):
+                if file == path / "device/name":
+                    raise PermissionError()
+                return original_read(file, *args, **kwargs)
+            with patch.object(Path, "read_text", read_denied):
+                metadata = c.collect_block_io(proc, sys_block)[1]["rbd"]
+            self.assertEqual(metadata["status"], "partial")
+            self.assertIsNone(metadata["image"])
+            self.assertIsNone(metadata["vmid_hint"])
+        with patch.object(c, "parse_net", return_value=[]), \
+                patch.object(Path, "read_text", return_value=""), \
+                patch.object(c, "cmd", return_value=subprocess.CompletedProcess([], 1)), \
+                patch.object(c, "collect_block_io") as collect:
+            result, _, status = c.io("cgroup-v2-visible-root", {}, {})
+        self.assertEqual(status, "ok")
+        self.assertIsNone(result["block_io"])
+        collect.assert_not_called()
+
     def test_mount(self):
         self.assertEqual(list(c.mounts(r"1 0 8:1 / /foo\040bar rw - ext4 /dev/sda rw", {"ext4"})),
                          [("/foo bar", "ext4", "/dev/sda", False)])
