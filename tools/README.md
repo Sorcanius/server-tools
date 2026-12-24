@@ -28,15 +28,19 @@ The reset tool lists the current failed units, requires confirmation and resets 
 
 ### Manual monitoring reset (decision 2026-12-21)
 
-`system-failed/monitoring-reset.sh` sends a deliberately asserted healthy observation for exactly one named service or expected path on the local device, even when the object has been removed from configuration or is still unhealthy. It does not measure, repair, start or stop anything and does not change configuration or scheduler state. Later regular observations can report a continuing fault again.
+`system-failed/monitoring-reset.sh` sends a deliberately asserted healthy observation for exactly one named service, expected path or SMART device (SMART extension: decision 2026-12-24, time not recorded) on the local device, even when the object has been removed from configuration or is still unhealthy. It does not measure, repair, start or stop anything and does not change configuration or scheduler state. Later regular observations can report a continuing fault again.
 
 ```bash
 bash /opt/server-tools/tools/system-failed/monitoring-reset.sh service example.service
 sudo bash /opt/server-tools/tools/system-failed/monitoring-reset.sh service example.service active --apply
 sudo bash /opt/server-tools/tools/system-failed/monitoring-reset.sh path "/mnt/example" error --apply
+bash /opt/server-tools/tools/system-failed/monitoring-reset.sh smart /dev/example
+sudo bash /opt/server-tools/tools/system-failed/monitoring-reset.sh smart /dev/example --apply
 ```
 
-Without `--apply`, the tool shows the proposed payload only. The optional expected service state defaults to `active` (alternative `inactive`); the path severity defaults to `warning` (alternatives `error` and `critical`). Use the exact monitored object name. The manual event uses the ordinary component contract (`monitoring-services` or `monitoring-paths`, `info`, exit code 0, target-specific healthy row, empty violations, no scheduled interval). The message starts with `Manual monitoring reset` in both details and the existing DB message projection; `details.manual_reset=true` additionally identifies the override. It shares repository and job locks and requires root and broker acknowledgement for publication. Broker acknowledgement does not confirm downstream processing. No other metrics are supported by this tool.
+Without `--apply`, the tool shows the proposed payload only. The optional expected service state defaults to `active` (alternative `inactive`); the path severity defaults to `warning` (alternatives `error` and `critical`). Use the exact monitored object name. The manual event uses the ordinary component contract (`monitoring-services`, `monitoring-paths` or `monitoring-smart`, `info`, exit code 0, target-specific healthy row, empty violations, no scheduled interval). The message starts with `Manual monitoring reset` in both details and the existing DB message projection; `details.manual_reset=true` additionally identifies the override. It shares repository and job locks and requires root and broker acknowledgement for publication. Broker acknowledgement does not confirm downstream processing. For SMART, use the exact configured or previously reported `/dev/...` path (including any alias); the device need not still exist. The reset accepts no extra option and asserts health and sector recovery for that disk only (`passed=true`, `nvme_critical_warning=0`, `pending=0`, `uncorrectable=0`). These are synthetic values, not measurements; no temperatures, wear data or other device counters are fabricated. No other metrics are supported by this tool.
+
+Offline test: `bash tests/monitoring-reset.sh`.
 
 ## Launcher-Reparatur
 
