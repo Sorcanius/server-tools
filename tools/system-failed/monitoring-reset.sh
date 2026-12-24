@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Manual operator override, decision 2026-12-21 (time not recorded).
-# An explicit synthetic OK observation closes only the named service or path.
+# An explicit synthetic OK observation closes only the named service, path or SMART device.
+# SMART reset added by decision 2026-12-24 (time not recorded).
 # It is not a measurement, does not repair anything, and does not change config.
 set -Eeuo pipefail
 umask 077
@@ -11,6 +12,7 @@ usage() {
 Usage:
   bash monitoring-reset.sh service UNIT [active|inactive] [--apply]
   bash monitoring-reset.sh path ABSOLUTE_PATH [warning|error|critical] [--apply]
+  bash monitoring-reset.sh smart DEVICE_PATH [--apply]
 
 Without --apply, display the proposed details only. With --apply, root sends
 one explicit manual OK observation for the selected local object, regardless
@@ -27,7 +29,8 @@ target=$2
 shift 2
 apply=false
 option=
-if (( $# )) && [[ $1 != --apply ]]; then option=$1; shift; fi
+option_supplied=false
+if (( $# )) && [[ $1 != --apply ]]; then option=$1; option_supplied=true; shift; fi
 if (( $# )) && [[ $1 == --apply ]]; then apply=true; shift; fi
 (( $# == 0 )) || { usage >&2; exit 2; }
 
@@ -50,6 +53,18 @@ case "$kind" in
         details=$(jq -cn --arg target "$target" --arg severity "$severity" '
             {manual_reset:true,collection_status:"ok",interval_seconds:null,violations:[],
              paths:[{path:$target,configured_severity:$severity,status:"ok",exists:true}]}')
+        ;;
+    smart)
+        [[ "$option_supplied" == false ]] || die 'SMART reset accepts no additional option'
+        # Match the configured SMART path syntax. Do not resolve aliases or
+        # require the device to exist: an old target may no longer be present.
+        [[ "$target" =~ ^/dev/[A-Za-z0-9_.+:/-]+$ && "$target/" != *"/../"* ]] || die 'Invalid SMART device path'
+        service=monitoring-smart
+        # Only assert the fields needed for health and sector recovery.
+        # These values are an operator override, not actual SMART measurements.
+        details=$(jq -cn --arg target "$target" '
+            {manual_reset:true,collection_status:"ok",interval_seconds:null,violations:[],
+             disks:[{device:$target,status:"ok",passed:true,nvme_critical_warning:0,pending:0,uncorrectable:0}]}')
         ;;
     *) usage >&2; exit 2;;
 esac
