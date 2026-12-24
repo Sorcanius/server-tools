@@ -57,6 +57,42 @@ Numeric threshold violations in CPU, memory and filesystem monitoring additional
 
 Hardware checks are conditional on supported interfaces and permissions. Proxmox-specific checks run in separate jobs.
 
+## RAM measurement (decision 2026-12-24)
+
+For `scope=cgroup-v2-visible-root`, `ram_used_bytes` estimates cache-adjusted
+resident RAM as `max(0, memory.current - (file - shmem))`, using the
+`file` and `shmem` counters in the same `memory.stat` snapshot.
+The method is identified by `memory_method=cgroup-file-minus-shmem-estimate`.
+Regular file cache is excluded, while shared memory (including tmpfs and
+memfd-backed application memory) remains included. This is not a guarantee
+that all excluded cache can be reclaimed immediately or without I/O.
+`ram_available_bytes` is the nonnegative difference between the known
+RAM capacity and this estimate, not a measure of guaranteed free RAM.
+If either cache counter is missing or they are inconsistent, the collector
+uses the explicitly labelled previous `cgroup-inactive-file-estimate`
+when a valid inactive-file counter exists; otherwise RAM usage and available
+RAM are null, with `memory_method=cgroup-memory-unknown` and a partial
+observation. RAM/swap threshold configuration and capacity discovery
+(cgroup limits, trusted LXCFS fallback) are unchanged.
+For `scope=system`, `MemTotal - MemAvailable` remains unchanged.
+
+Existing scalar database fields retain their names and types:
+`ram_current_bytes` is gross cgroup RAM and `ram_cache_bytes` is the full
+`file` counter, including shared memory. The existing `swap_in_pages`
+and `swap_out_pages` fields now also carry cumulative cgroup counters
+(`pswpin` and `pswpout`) when present. They are page counts, not rates;
+receivers must handle counter resets and scope changes when deriving rates.
+Absent counters are null rather than zero. No new database projection
+columns are introduced by this change (`db_version: 3`).
+
+Additional cgroup diagnostics in `details` only:
+`ram_shmem_bytes`, `ram_file_cache_bytes`, `ram_working_set_bytes`
+(`max(0, memory.current - inactive_file)`), `ram_inactive_file_bytes`,
+`ram_active_file_bytes`, `ram_swap_cached_bytes` and `memory_events`
+(cumulative counters from the visible root, including descendants).
+Missing measurements remain null; an invisible ancestor's limits and
+events cannot be inferred. No additional kernel-file reads are required.
+
 ## Local service monitoring
 
 Services: locally configured expected active/inactive state; active/running and active/exited satisfy active, inactive/dead satisfies inactive; unexpected inactive or failed is error, unexpected active warning. Transient states require explicit handling. Monitoring never assumes that inactive means intentionally stopped.

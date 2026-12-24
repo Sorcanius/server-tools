@@ -111,20 +111,43 @@ def memory(sc, settings, thresholds):
         total = limit(CG / "memory.max")
         current = int((CG / "memory.current").read_text())
         m = pairs((CG / "memory.stat").read_text())
-        # Approximation: inactive file cache is potentially reclaimable.
-        used = max(0, current - m.get("inactive_file", 0))
+        # file includes swap-backed shared memory (e.g. tmpfs and memfd).
+        # Exclude only the regular file cache, not application shared memory.
+        file_bytes, shmem = m.get("file"), m.get("shmem")
+        inactive_file = m.get("inactive_file")
+        file_cache = (file_bytes - shmem if file_bytes is not None and
+                      shmem is not None and 0 <= shmem <= file_bytes else None)
+        working_set = (max(0, current - inactive_file) if inactive_file is not None
+                       and inactive_file >= 0 else None)
+        if file_cache is not None:
+            used = max(0, current - file_cache)
+            method = "cgroup-file-minus-shmem-estimate"
+        elif working_set is not None:
+            # Missing or inconsistent cache counters: keep the previous
+            # estimate, explicitly labelled; never assume shmem is zero.
+            used = working_set
+            method = "cgroup-inactive-file-estimate"
+        else:
+            used = None
+            method = "cgroup-memory-unknown"
         swap_total = optional(lambda: limit(CG / "memory.swap.max"))
         virtual_meminfo = None
         if (total is None or swap_total is None) and optional(
                 lambda: lxcfs_meminfo_mount((PROC / "self/mountinfo").read_text())):
             virtual_meminfo = optional(lambda: meminfo((PROC / "meminfo").read_text()))
         total, swap_total, ram_source, swap_source = memory_capacity(total, swap_total, virtual_meminfo)
-        available = max(0, total - used) if total is not None else None
+        available = max(0, total - used) if total is not None and used is not None else None
         swap_used = optional(lambda: int((CG / "memory.swap.current").read_text()))
-        oom = optional(lambda: pairs((CG / "memory.events").read_text())["oom_kill"])
-        extra = {"ram_current_bytes": current, "ram_cache_bytes": m.get("file")}
+        events = optional(lambda: pairs((CG / "memory.events").read_text()))
+        oom = events.get("oom_kill") if events is not None else None
+        extra = {"ram_current_bytes": current, "ram_cache_bytes": file_bytes,
+                 "ram_shmem_bytes": shmem, "ram_file_cache_bytes": file_cache,
+                 "ram_working_set_bytes": working_set, "ram_inactive_file_bytes": inactive_file,
+                 "ram_active_file_bytes": m.get("active_file"),
+                 "ram_swap_cached_bytes": m.get("swapcached"),
+                 "swap_in_pages": m.get("pswpin"), "swap_out_pages": m.get("pswpout"),
+                 "memory_events": events}
         psi = optional(lambda: pressure(CG / "memory.pressure"))
-        method = "cgroup-inactive-file-estimate"
     else:
         return {}, [], "unknown"
     values = {"ram_used_percent": pct(used, total), "swap_used_percent": pct(swap_used, swap_total)}
@@ -132,7 +155,7 @@ def memory(sc, settings, thresholds):
                 swap_total_bytes=swap_total, swap_used_bytes=swap_used, oom_kill_count=oom,
                 memory_psi=psi, memory_method=method, ram_capacity_source=ram_source,
                 swap_capacity_source=swap_source, **extra)
-    return data, violations(values, thresholds), "ok" if total is not None and oom is not None else "partial"
+    return data, violations(values, thresholds), "ok" if total is not None and used is not None and oom is not None else "partial"
 
 
 def parse_net(text):

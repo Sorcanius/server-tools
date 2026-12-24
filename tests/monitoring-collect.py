@@ -20,6 +20,104 @@ class Collect(unittest.TestCase):
         self.assertEqual(c.pct(3, 4), 75)
         self.assertIsNone(c.pct(0, 0))
 
+    def cgroup_memory(self, total, current, stats, thresholds=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, value in {
+                "memory.max": total, "memory.current": current,
+                "memory.swap.max": total, "memory.swap.current": 123,
+                "memory.stat": "\n".join(f"{key} {value}" for key, value in stats.items()),
+                "memory.events": "high 5\nmax 0\noom 0\noom_kill 0",
+                "memory.pressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=42",
+            }.items():
+                (root / name).write_text(f"{value}\n")
+            with patch.object(c, "CG", root):
+                return c.memory("cgroup-v2-visible-root", {}, thresholds or {})
+
+    def test_cgroup_memory_cache_and_shared_heap(self):
+        mib = 1024 ** 2
+        thresholds = {"ram_used_percent": {"warning": 80, "error": 90, "critical": None}}
+        # Synthetic cache-heavy, shared-heap and swap-heavy containers.
+        cases = [
+            (1024, 960, 768, 0, 96, 192, 864),
+            (8192, 3840, 3072, 2048, 768, 2816, 3072),
+            (4096, 1200, 480, 4, 460, 724, 740),
+            # A large shared-memory heap must still trigger a RAM warning.
+            (1024, 960, 800, 700, 100, 860, 860),
+        ]
+        for total, current, file, shmem, inactive, used, working in cases:
+            with self.subTest(total=total, current=current, shmem=shmem):
+                stats = {key: value * mib for key, value in {
+                    "file": file, "shmem": shmem, "inactive_file": inactive,
+                    "active_file": file - shmem - inactive, "swapcached": 3,
+                }.items()}
+                stats.update(pswpin=100, pswpout=200)
+                data, problems, status = self.cgroup_memory(total * mib, current * mib, stats, thresholds)
+                self.assertEqual(status, "ok")
+                self.assertEqual(data["memory_method"], "cgroup-file-minus-shmem-estimate")
+                self.assertEqual(data["ram_used_bytes"], used * mib)
+                self.assertEqual(data["ram_available_bytes"], (total - used) * mib)
+                self.assertEqual(data["ram_current_bytes"], current * mib)
+                self.assertEqual(data["ram_cache_bytes"], file * mib)
+                self.assertEqual(data["ram_shmem_bytes"], shmem * mib)
+                self.assertEqual(data["ram_file_cache_bytes"], (file - shmem) * mib)
+                self.assertEqual(data["ram_working_set_bytes"], working * mib)
+                self.assertEqual(data["ram_inactive_file_bytes"], stats["inactive_file"])
+                self.assertEqual(data["ram_active_file_bytes"], stats["active_file"])
+                self.assertEqual(data["ram_swap_cached_bytes"], 3 * mib)
+                self.assertEqual(data["swap_in_pages"], 100)
+                self.assertEqual(data["swap_out_pages"], 200)
+                self.assertEqual(data["swap_used_bytes"], 123)
+                self.assertEqual(data["oom_kill_count"], 0)
+                self.assertEqual(data["memory_events"]["high"], 5)
+                self.assertEqual(data["memory_psi"]["some"]["total"], 42)
+                if 100 * used / total >= 80:
+                    self.assertEqual(problems, [{"metric": "ram_used_percent", "severity": "warning",
+                                                "value": 100 * used / total, "threshold": 80}])
+                else:
+                    self.assertEqual(problems, [])
+
+    def test_cgroup_memory_missing_or_inconsistent_stats(self):
+        for stats in ({"file": 600, "inactive_file": 100},
+                      {"shmem": 50, "inactive_file": 100},
+                      {"file": 600, "shmem": 700, "inactive_file": 100}):
+            with self.subTest(stats=stats):
+                data, _, status = self.cgroup_memory(1000, 900, stats)
+                self.assertEqual(status, "ok")
+                self.assertEqual(data["memory_method"], "cgroup-inactive-file-estimate")
+                self.assertEqual(data["ram_used_bytes"], 800)
+                self.assertIsNone(data["ram_file_cache_bytes"])
+                self.assertIsNone(data["swap_in_pages"])
+                self.assertIsNone(data["swap_out_pages"])
+        data, problems, status = self.cgroup_memory(1000, 900, {"file": 600})
+        self.assertEqual(status, "partial")
+        self.assertEqual(data["memory_method"], "cgroup-memory-unknown")
+        self.assertIsNone(data["ram_used_bytes"])
+        self.assertIsNone(data["ram_available_bytes"])
+        self.assertIsNone(data["ram_working_set_bytes"])
+        self.assertEqual(problems, [])
+        # A concurrent decrease in current RAM can make the cache larger than
+        # current; never publish negative usage.
+        data, _, _ = self.cgroup_memory(1000, 100, {"file": 200, "shmem": 0})
+        self.assertEqual(data["ram_used_bytes"], 0)
+
+    def test_system_memory_keeps_memavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "meminfo").write_text("MemTotal: 1024 kB\nMemAvailable: 256 kB\n"
+                                         "MemFree: 64 kB\nCached: 512 kB\nBuffers: 16 kB\n"
+                                         "SwapTotal: 512 kB\nSwapFree: 128 kB\n")
+            (root / "vmstat").write_text("oom_kill 0\npswpin 5\npswpout 7\n")
+            with patch.object(c, "PROC", root):
+                data, _, status = c.memory("system", {}, {})
+        self.assertEqual(status, "ok")
+        self.assertEqual(data["memory_method"], "memavailable")
+        self.assertEqual(data["ram_used_bytes"], 768 * 1024)
+        self.assertEqual(data["ram_available_bytes"], 256 * 1024)
+        self.assertEqual(data["swap_in_pages"], 5)
+        self.assertEqual(data["swap_out_pages"], 7)
+        self.assertNotIn("ram_shmem_bytes", data)
+
     def test_lxcfs_capacity(self):
         mounted = "1 0 0:42 /proc/meminfo /proc/meminfo rw - fuse.lxcfs lxcfs rw"
         self.assertTrue(c.lxcfs_meminfo_mount(mounted))
