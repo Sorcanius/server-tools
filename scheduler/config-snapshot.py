@@ -1,6 +1,5 @@
 #!/usr/bin/python3
 """Complete effective configuration snapshots; no local incident history."""
-import grp
 import json
 import os
 from pathlib import Path
@@ -20,8 +19,6 @@ from monitoring import configured_services, configured_paths, configured_path_us
 cfg = sc.cfg
 
 STATE = Path('/run/server-tools/locks/config-snapshot.json')
-MONITORING = ROOT / 'config/monitoring.conf'
-LOCAL_MONITORING = Path('/etc/server-tools/jobs/monitoring.conf')
 TRUE = ('true', '1', 'yes', 'on', 'enabled')
 THRESHOLD_METRICS = {
     'monitoring-cpu': ('cpu_usage_percent', 'cpu_load_normalized_5m',
@@ -106,6 +103,7 @@ def snapshot_details(jobs_text, effective, service_settings, timezone, revision,
         expected = values[job + '.expected_duration_s']
         jobs.append(dict(job_id=job, service_name=service, group=group, enabled=active,
                          job_enabled=enabled(values[job + '.enabled']),
+                         activation_reason=effective['activation_reasons'][job],
                          schedule=values[job + '.schedule'],
                          interval_s=effective['intervals'][job], max_delay_s=plan['max_delay_s'],
                          delay_source=plan['source'], offset_s=plan['offset_s'],
@@ -143,13 +141,23 @@ def bucket(now, interval, offset):
     return (now - offset) // interval
 
 
-def needs_publish(previous, interval, offset, identity, now, smart_enabled=None):
+def conditional_state(rows):
+    return {row['job_id']: [row['enabled'], row['activation_reason']]
+            for row in rows if row['job_id'] in sc.CONDITIONAL_JOBS}
+
+
+def conditional_plan_state(effective):
+    return {job: [job in effective['launch_tokens'], effective['activation_reasons'][job]]
+            for job in sc.CONDITIONAL_JOBS if job in effective['activation_reasons']}
+
+
+def needs_publish(previous, interval, offset, identity, now, activation=None):
     current = bucket(now, interval, offset)
     return (previous.get('device_id') != identity or
             previous.get('interval') != interval or
             previous.get('offset') != offset or
             previous.get('bucket') != current or
-            (smart_enabled is not None and previous.get('smart_enabled') != smart_enabled))
+            (activation is not None and previous.get('conditional_jobs') != activation))
 
 
 def read_state(path):
@@ -168,8 +176,7 @@ def write_state(path, details, identity, now):
     record = dict(device_id=identity, snapshot_hash=details['snapshot_hash'],
                   interval=details['snapshot_interval_s'], offset=details['snapshot_offset_s'],
                   bucket=bucket(now, details['snapshot_interval_s'], details['snapshot_offset_s']),
-                  smart_enabled=any(row['job_id'] == 'monitoring-smart' and row['enabled']
-                                    for row in details['jobs']))
+                  conditional_jobs=conditional_state(details['jobs']))
     fd, name = tempfile.mkstemp(prefix='.snapshot-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -198,14 +205,10 @@ def publish(details):
     return result.returncode
 
 
-def smart_active(effective):
-    return 'monitoring-smart' in effective['launch_tokens']
-
-
 def due(effective, now):
     identity = cfg.read_secure(Path('/etc/server-tools/device-id'), gid=0, mode=0o600)[0].strip()
     interval, offset = snapshot_timing(effective['snapshot_settings'], identity)
-    return needs_publish(read_state(STATE), interval, offset, identity, now, smart_active(effective))
+    return needs_publish(read_state(STATE), interval, offset, identity, now, conditional_plan_state(effective))
 
 
 def main():
@@ -217,29 +220,22 @@ def main():
         interval, offset = snapshot_timing(effective['snapshot_settings'], identity)
         now = int(time.time())
         previous = read_state(STATE)
-        if not needs_publish(previous, interval, offset, identity, now, smart_active(effective)):
+        if not needs_publish(previous, interval, offset, identity, now, conditional_plan_state(effective)):
             return 0
         jobs_text, _ = cfg.read_secure(sc.JOBS)
         revision = cfg.read_secure(Path('/var/lib/server-tools/public/revision'))[0].strip()
         if not re.fullmatch(r'[0-9a-f]{40,64}', revision):
             raise ValueError('revision')
-        # Include only explicit service/path declarations, never credentials or unrelated values.
+        # Reuse the validated declarations captured with the effective plan.
+        # An invalid active declaration has no entry and prevents a complete
+        # snapshot, rather than fabricating an empty target list.
         active = effective['launch_tokens']
-        service_settings = path_settings = path_user_settings = '{}'
-        if 'monitoring-services' in active or 'monitoring-paths' in active:
-            default, _ = cfg.read_secure(MONITORING)
-            local, _ = cfg.read_secure(LOCAL_MONITORING, optional=True,
-                                       gid=grp.getgrnam('server-tools').gr_gid, mode=0o640)
-            monitor_settings = cfg.effective(default, local or '', MONITORING, LOCAL_MONITORING)
-            if 'monitoring-services' in active:
-                service_settings = monitor_settings['services']
-            if 'monitoring-paths' in active:
-                path_settings = monitor_settings['paths']
-                path_user_settings = monitor_settings['path_users']
+        targets = effective['monitoring_targets']
+        service_settings = json.dumps(targets['monitoring-services']) if 'monitoring-services' in active else '{}'
+        path_settings = json.dumps(targets['monitoring-paths']) if 'monitoring-paths' in active else '{}'
         details = snapshot_details(jobs_text, effective, service_settings, cron_timezone(),
                                    revision, identity, path_settings,
-                                   thresholds=read_effective_thresholds(),
-                                   path_user_settings=path_user_settings)
+                                   thresholds=read_effective_thresholds())
         rc = publish(details)
         if rc == 2:  # output_ready: intentionally disabled
             return 0

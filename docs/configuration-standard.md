@@ -175,6 +175,16 @@ Die Gruppen und Job-Overrides werden aus config/jobs.conf abgeleitet und durch l
 
 Für `monitoring` gelten seit Entscheidung 2026-12-18 die Werte `disabled`, `enabled`, `lxc`, `proxmox`. Die zentrale Profilauflösung setzt Jobdefaults vor expliziten lokalen Job-Overrides; die deaktivierte Gruppe bleibt die übergeordnete Sperre. Der alte Gruppenschlüssel `proxmox` entfällt ohne automatische Übertragung; der reguläre Abgleich kennzeichnet ihn gemäß Punkt 4. Siehe [Monitoring](monitoring.md).
 
+Seit der Entscheidung vom 2026-12-26 ermittelt dieselbe Konfigurationsauflösung
+den Bedarf an SMART-, Pfad-, Einzelservice- und Mount-Checks anhand der sicher
+gelesenen Zielkonfiguration. Ein nachgewiesen leerer Zielbestand deaktiviert
+den Job effektiv, auch bei explizitem enabled=true; fehlerhafte Eingaben
+gelten nicht als leer. Lokale Gruppen-, Profil- und Deaktivierungsregeln
+bleiben wirksam. Die Auflösung liefert die Freigabe und ihren Grund an
+Scheduler, Startvalidierung, Inventur und Snapshot. Keine zusätzliche
+Konfigurationsdatei oder weitere periodische Bedarfsabfrage. Siehe
+[Scheduler](../scheduler/README.md).
+
 ### Credential-Dateien
 
 Die bisherige ENV-Synchronisierung verwendet nun lib/config.py. MQTT-Verbraucher lesen effektive Werte über read-credentials; kein source der Credential-Datei. Mehrdeutige Shell-Expansionen und Escape-Syntax werden sowohl beim Lesen als auch beim Abgleich abgelehnt. Bestehende eindeutige Literalwerte bleiben unverändert. Bei lokalen Funktionstests keine Zugangsdaten ausgeben.

@@ -18,6 +18,48 @@ Alle Gruppen werden bei erstmaligem Auftreten lokal als disabled ergänzt. Dadur
 
 Die zentrale Auflösung in `configuration.py` setzt Profildefaults vor aktiven `jobs.local.conf`-Overrides. `monitoring-system.failed_units=true|false` steuert die pauschalen systemd-Abfragen unabhängig von gezielt überwachten Diensten. Eine deaktivierte Gruppe bleibt gesperrt. Profiländerungen und der Failed-Units-Schalter gehen in die Startvalidierung und die effektiven Snapshots ein. Details und manuelle Collector-Aufrufe: [Monitoring](../docs/monitoring.md).
 
+### Automatische Bedarfsprüfung (Entscheidung 2026-12-26)
+
+Die zentrale Konfigurationsauflösung ermittelt vor der Planung zusätzlich, ob
+ein bedingter Job benötigt wird. Es gibt keinen neuen lokalen Modus und keine
+Bedarfsabfrage pro Dispatch. Gruppen- und Profilfreigaben sowie explizite
+Deaktivierungen bleiben wirksam; auch ein lokales `enabled=true` führt bei
+nachgewiesen leerer Zielkonfiguration nicht zur Ausführung.
+
+| Job | Voraussetzung |
+| --- | --- |
+| monitoring-smart | Mindestens ein explizit konfiguriertes SMART-Gerät |
+| monitoring-paths | Mindestens ein konfigurierter Pfad (inkl. gültiger path_users-Zuordnung) |
+| monitoring-services | Mindestens ein konfigurierter Dienst |
+| mount-check | Mindestens ein zusätzlicher fstab-Mount außer /, none, swap und noauto |
+
+Die Auflösung liest dasselbe Monitoring-Format wie die Collectors und wertet
+`/etc/fstab` mit findmnt aus (ausschließlich die sicher gelesene Konfiguration).
+Nicht erreichbare konfigurierte Ziele bleiben prüfpflichtig; es werden keine
+Geräte, Pfade, Dienste oder laufenden Mounts für die Bedarfsentscheidung
+abgefragt. Ungültige, fehlende oder nicht lesbare Eingaben sind kein
+Leer-Nachweis: soweit die allgemeine Pfad-/Metadaten-Sicherheitsprüfung die
+Ausführung zulässt, bleibt der Job für die bestehende Fehlerdiagnose aktiv.
+Unsichere Dateimetadaten können die Startvalidierung weiterhin sperren.
+
+Der validierte Plan wird beim Start, bei Änderungen relevanter Eingaben
+(einschließlich fstab und monitoring.conf) sowie bei der bestehenden
+stündlichen Vollprüfung aktualisiert. Der identische Metadatenstand ist Teil
+der Startvalidierung. Der Plan enthält `activation_reasons` und die
+validierten Dienst-/Pfaddeklarationen für Snapshots (`monitoring_targets`).
+Es werden weder lokale Overrides geändert noch neue Timer eingerichtet.
+Filesystem-Kapazitätsmonitoring bleibt unabhängig vom Mount-Check aktiv;
+RAID und Proxmox behalten ihre bisherigen Profil-/Jobregeln, da eine
+fehlende Laufzeitressource kein verlässlicher Leer-Nachweis ist.
+
+Die Job-Inventur und der Konfigurationssnapshot enthalten das additive Feld
+`activation_reason`: `enabled`, `group_disabled`, `job_disabled`
+(einschließlich Profildefault), `no_targets`, `configuration_unknown`
+(Job bleibt zur Diagnose freigegeben) oder `schedule_unavailable`.
+Ein gültiger Snapshot wird bei Änderung der effektiven Freigabe oder des
+Aktivierungsgrundes eines bedingten Jobs zusätzlich zur periodischen
+Fälligkeit übertragen.
+
 ## Defaults
 
 - debian-update: 04:00 Uhr, Delay 0-7200 s, Gruppe base.
@@ -76,7 +118,7 @@ Bestehende fachliche und generische Jobmeldungen bleiben zur Rückwärtskompatib
 
 Der Scheduler prüft nach der regulären Jobplanung im laufenden Prozess die Snapshot-Fälligkeit und startet `scheduler/config-snapshot.py` nur bei Fälligkeit in einem separaten Kindprozess. Der neue MQTT-Service `config-snapshot` meldet die vollständige gültige Konfiguration: alle Gruppen und Jobs einschließlich deaktivierter Einträge, fachlicher MQTT-Servicename, Einzel- und Gruppenfreigabe, Cron-Plan, nominelles Intervall, Delay-Quelle/Obergrenze/automatischer Offset, Timeout, Soft-Limit, Lifecycle-Einstellung, tatsächlich wirksame Dienstliste (bei deaktiviertem Dienstmonitoring leer), IANA-Cron-Zeitzone und Checkout-Revision. Es werden ausschließlich diese freigegebenen Felder übertragen, keine Credentials, Benutzer-Overrides oder beliebige Konfigurationsinhalte. Der Snapshot beschreibt Soll-Konfiguration, keine erfolgreiche Ausführung oder Dienstgesundheit.
 
-`snapshot_interval_s` in `/etc/server-tools/scheduler/scheduler.conf` ist lokal überschreibbar (60..604800 s, Standard 3600). Der zeitliche Bucket wird um den deterministischen Geräteoffset gemäß der gemeinsamen Delay-Formel verschoben, auch bei lokal deaktivierter automatischer Startverzögerung; Versand erfolgt beim nächsten minütlichen Fälligkeitscheck, nicht sekundengenau. Seit der Entscheidung vom 2026-12-19 prüft der Scheduler zunächst nur die Fälligkeit. Erstversand nach Boot/Verlust des flüchtigen State, Änderung der Geräte-ID oder der Intervall-/Offset-Einstellungen und neue periodische Fälligkeit lösen die vollständige Erstellung und Übertragung aus. Andere Änderungen der effektiven Konfiguration (auch Revision/Zeitzone) werden erst beim nächsten fälligen Snapshot übertragen. Kein gesonderter wartender Snapshot-Prozess zwischen Fälligkeiten. In `/run/server-tools/locks/config-snapshot.json` bleiben Geräte-ID, Hash, Intervall, Offset und Bucket der letzten brokerbestätigten Übertragung. Älterer State ohne Timing-Felder führt einmalig zu einer neuen Vollmeldung. Bei fehlgeschlagenem Versand bleibt der vorherige Stand und der nächste minütliche Fälligkeitscheck versucht erneut. Periodische Vollmeldungen bleiben erforderlich. Kein zusätzlicher Anwendungs-ACK.
+`snapshot_interval_s` in `/etc/server-tools/scheduler/scheduler.conf` ist lokal überschreibbar (60..604800 s, Standard 3600). Der zeitliche Bucket wird um den deterministischen Geräteoffset gemäß der gemeinsamen Delay-Formel verschoben, auch bei lokal deaktivierter automatischer Startverzögerung; Versand erfolgt beim nächsten minütlichen Fälligkeitscheck, nicht sekundengenau. Seit der Entscheidung vom 2026-12-19 prüft der Scheduler zunächst nur die Fälligkeit. Erstversand nach Boot/Verlust des flüchtigen State, Änderung der Geräte-ID oder der Intervall-/Offset-Einstellungen und neue periodische Fälligkeit lösen die vollständige Erstellung und Übertragung aus. Sonstige Änderungen der effektiven Konfiguration (z. B. Revision/Zeitzone) werden erst beim nächsten fälligen Snapshot übertragen. Kein gesonderter wartender Snapshot-Prozess zwischen Fälligkeiten. In `/run/server-tools/locks/config-snapshot.json` bleiben Geräte-ID, Hash, Intervall, Offset, Bucket und Status der bedingten Jobs der letzten brokerbestätigten Übertragung. Älterer State ohne Timing-Felder führt einmalig zu einer neuen Vollmeldung. Bei fehlgeschlagenem Versand bleibt der vorherige Stand und der nächste minütliche Fälligkeitscheck versucht erneut. Periodische Vollmeldungen bleiben erforderlich. Kein zusätzlicher Anwendungs-ACK.
 
 Ungültige Snapshot-Konfiguration oder unbekannte Zeitzone verhindert die Vollmeldung; es gibt keine fiktive leere Liste als Ersatz für ungültige aktive Dienstkonfiguration. Fehler werden lokal geloggt, der Snapshot-Versand blockiert nicht den unabhängigen Job-Dispatch (der Netzwerkversuch ist auf 5 s plus 2 s Kill-Grace begrenzt und erfolgt danach).
 
@@ -85,4 +127,4 @@ Seit der Entscheidung vom 2026-12-21 enthalten die Job-Einträge `monitoring-cpu
 
 ### Lesende Job-Inventur (Entscheidung 2026-12-20)
 
-`python3 -I -B scheduler/configuration.py read-job-inventory` liefert ein JSON-Objekt mit Job-ID als Schlüssel und den Feldern `enabled` (Boolean) und `script` (Skriptpfad). Die Aktivierung entspricht der Startfreigabe des validierten Plans einschließlich Gruppen, Profilen, lokalen Overrides und nicht planbaren Jobs. Jobdefinitionen und Plan werden aus denselben sicher gelesenen Eingaben gewonnen; Verbraucher müssen das Dateiformat von jobs.conf nicht kennen. Die Inventur ist ungecacht, verändert keinen Zustand und weist ungültige Konfigurationen wie `read` zurück. Die Formate der bisherigen Plan-Ausgaben und des Plan-Caches bleiben unverändert. Eine Startfreigabe ist kein Nachweis erfolgreicher Ausführung.
+`python3 -I -B scheduler/configuration.py read-job-inventory` liefert ein JSON-Objekt mit Job-ID als Schlüssel und den Feldern `enabled` (Boolean), `script` (Skriptpfad) und `activation_reason` (seit 2026-12-26). Die Aktivierung entspricht der Startfreigabe des validierten Plans einschließlich Gruppen, Profilen, lokalen Overrides und nicht planbaren Jobs. Jobdefinitionen und Plan werden aus denselben sicher gelesenen Eingaben gewonnen; Verbraucher müssen das Dateiformat von jobs.conf nicht kennen. Die Inventur ist ungecacht, verändert keinen Zustand und weist ungültige Konfigurationen wie `read` zurück. Die bestehenden Plan-Felder bleiben erhalten; die zusätzlichen Bedarfsfelder werden auch im Plan-Cache geführt. Eine Startfreigabe ist kein Nachweis erfolgreicher Ausführung.

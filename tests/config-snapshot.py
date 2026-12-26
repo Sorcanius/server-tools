@@ -47,20 +47,13 @@ class SnapshotTests(unittest.TestCase):
 
     def config(self, override='', group='base=enabled\nmonitoring=enabled'):
         text = (ROOT / 'config/jobs.conf').read_text(encoding='utf-8')
-        groups, jobs = snap.sc.defaults(text)
-        group_values = snap.cfg.effective(groups, group)
-        job_values = snap.cfg.effective(jobs, override)
-        group_values, job_values, profile = snap.sc.resolve_monitoring_profile(
-            group_values, job_values, snap.cfg.parse(override, '<test>', allowed=job_values))
         settings = {'automatic_delay_enabled':'true', 'asymptotic_time_limit':'7200',
                     'damping_multiplier':'3', 'snapshot_interval_s':'3600'}
-        local = snap.cfg.parse(override, '<test>', allowed=job_values)
-        plans = snap.sc.effective_delay_plans(job_values, local, settings, IDENTITY)
-        return text, dict(groups=group_values, jobs=job_values, monitoring_profile=profile,
-                          intervals={k[:-9]:snap.sc.nominal_interval_seconds(v)
-                                     for k,v in job_values.items() if k.endswith('.schedule')},
-                          delay_plans=plans, snapshot_settings=settings,
-                          launch_tokens=snap.sc.launch_tokens(text, group_values, job_values, plans))
+        requirements = (dict.fromkeys(snap.sc.CONDITIONAL_JOBS, 'required'),
+                        {'monitoring-services': {'test.service': 'active'},
+                         'monitoring-paths': {'/example': 'critical'}})
+        return text, snap.sc.resolve_plan((text, None, None, group, override, IDENTITY,
+                                           requirements), settings)
 
     def test_profiles(self):
         for profile in ('disabled', 'enabled', 'lxc', 'proxmox'):
@@ -152,27 +145,36 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
 
-    def test_smart_enablement_snapshot_due_on_change(self):
+    def test_conditional_enablement_snapshot_due_on_change(self):
         text, config = self.config()
-        config['jobs']['monitoring-smart.enabled'] = 'false'
-        config['launch_tokens'].pop('monitoring-smart')
-        data = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
-        row = next(j for j in data['jobs'] if j['job_id'] == 'monitoring-smart')
-        self.assertFalse(row['enabled'])
-        self.assertFalse(row['job_enabled'])
-        interval, offset = data['snapshot_interval_s'], data['snapshot_offset_s']
+        interval, offset = snap.snapshot_timing(config['snapshot_settings'], IDENTITY)
         now = 100 * interval + offset
-        old = dict(device_id=IDENTITY, interval=interval, offset=offset, bucket=100, smart_enabled=True)
-        self.assertTrue(snap.needs_publish(old, interval, offset, IDENTITY, now, snap.smart_active(config)))
-        old['smart_enabled'] = False
-        self.assertFalse(snap.needs_publish(old, interval, offset, IDENTITY, now, snap.smart_active(config)))
-        self.assertTrue(snap.needs_publish(old, interval, offset, IDENTITY, now, True))
+        old = dict(device_id=IDENTITY, interval=interval, offset=offset, bucket=100,
+                   conditional_jobs=snap.conditional_plan_state(config))
+        for job in snap.sc.CONDITIONAL_JOBS:
+            config['jobs'][job + '.enabled'] = 'false'
+            config['launch_tokens'].pop(job)
+            config['activation_reasons'][job] = 'no_targets'
+            data = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY)
+            row = next(j for j in data['jobs'] if j['job_id'] == job)
+            self.assertFalse(row['enabled'])
+            self.assertFalse(row['job_enabled'])
+            self.assertEqual(row['activation_reason'], 'no_targets')
+            state = snap.conditional_plan_state(config)
+            self.assertTrue(snap.needs_publish(old, interval, offset, IDENTITY, now, state))
+            old['conditional_jobs'] = state
+            self.assertFalse(snap.needs_publish(old, interval, offset, IDENTITY, now, state))
+        # Old snapshot state without conditional status triggers one refresh.
+        old.pop('conditional_jobs')
+        self.assertTrue(snap.needs_publish(old, interval, offset, IDENTITY, now, state))
+
 
     def test_not_due_skips_construction(self):
         _, config = self.config()
         interval, offset = snap.snapshot_timing(config['snapshot_settings'], IDENTITY)
         now = 100 * interval + offset
-        previous = dict(device_id=IDENTITY, interval=interval, offset=offset, bucket=100, smart_enabled=True)
+        previous = dict(device_id=IDENTITY, interval=interval, offset=offset, bucket=100,
+                        conditional_jobs=snap.conditional_plan_state(config))
         with patch.object(snap.os, 'geteuid', return_value=0), \
                 patch.object(snap.json, 'load', return_value=config), \
                 patch.object(snap.time, 'time', return_value=now), \
@@ -188,6 +190,36 @@ class SnapshotTests(unittest.TestCase):
             thresholds.assert_not_called()
             publish.assert_not_called()
             save.assert_not_called()
+
+    def test_snapshot_reuses_captured_declarations(self):
+        jobs, config = self.config()
+        def read(path, **kwargs):
+            if path == snap.sc.JOBS:
+                return jobs, None
+            if path.name == 'device-id':
+                return IDENTITY, None
+            if path.name == 'revision':
+                return REVISION, None
+            self.fail(f'unexpected read: {path}')
+        with patch.object(snap.os, 'geteuid', return_value=0), \
+                patch.object(snap.json, 'load', return_value=config), \
+                patch.object(snap.cfg, 'read_secure', side_effect=read), \
+                patch.object(snap, 'cron_timezone', return_value='UTC'), \
+                patch.object(snap, 'read_state', return_value={}), \
+                patch.object(snap, 'read_effective_thresholds',
+                             return_value=threshold_config.effective(THRESHOLD_DEFAULTS, '')), \
+                patch.object(snap, 'publish', return_value=0) as publish, \
+                patch.object(snap, 'write_state'):
+            self.assertEqual(snap.main(), 0)
+            details = publish.call_args.args[0]
+            self.assertEqual(details['services'], [{'name': 'test.service', 'expected': 'active'}])
+            self.assertEqual(details['paths'], [{'path': '/example', 'severity': 'critical'}])
+            # No complete snapshot if an active target declaration is invalid.
+            config['monitoring_targets'].pop('monitoring-paths')
+            config['activation_reasons']['monitoring-paths'] = 'configuration_unknown'
+            publish.reset_mock()
+            self.assertEqual(snap.main(), 1)
+            publish.assert_not_called()
 
     def test_due_ack_and_retry(self):
         jobs, config = self.config()

@@ -28,10 +28,11 @@ def code_inputs(root=ROOT):
 
 def config_inputs(root=ROOT, etc='/etc/server-tools',
                   public='/var/lib/server-tools/public',
-                  runtime='/run/server-tools/locks'):
+                  runtime='/run/server-tools/locks', fstab='/etc/fstab'):
     inputs = [(os.path.join(root, 'config/jobs.conf'), False, None),
             (os.path.join(root, 'config/scheduler.conf'), False, None),
             (os.path.join(root, 'config/monitoring.conf'), False, None),
+            (fstab, True, None),
             *((os.path.join(etc, 'scheduler', name), True, 0o600) for name in
               ('scheduler.conf', 'scheduler-groups.conf', 'jobs.local.conf')),
             (os.path.join(etc, 'device-id'), False, 0o600),

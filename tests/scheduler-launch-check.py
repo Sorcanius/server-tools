@@ -93,6 +93,10 @@ class ProofTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 check.full_check('heartbeat', STAMPS)
 
+    def test_fstab_in_shared_metadata_inputs(self):
+        self.assertIn(('/etc/fstab', True, None), check.config_inputs())
+        self.assertIs(scheduler.config_inputs, check.config_inputs)
+
     def test_unsafe_inputs_are_not_reused(self):
         with patch.object(check, 'stamps', side_effect=OSError('unsafe')), \
                 patch.object(check, 'full_check') as fallback:

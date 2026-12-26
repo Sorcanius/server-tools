@@ -25,11 +25,11 @@ monitoring-system.failed_units=true
 monitoring-services.enabled=false
 ```
 
-A disabled group always blocks its jobs, including locally enabled ones. Hardware collectors still require supported scope/interfaces even when explicitly enabled. Regular SMART scheduling also requires a nonempty, valid device selection (see SMART monitoring). To monitor only selected services in a standard profile, use `monitoring-system.failed_units=false` and configure `services` below. This suppresses both global systemd-state and failed-unit queries; their output fields become null, never a fabricated healthy zero. Uptime and reboot-required remain collected.
+A disabled group always blocks its jobs, including locally enabled ones. Hardware collectors still require supported scope/interfaces even when explicitly enabled. Since the 2026-12-26 decision, periodic SMART, path and selected-service jobs are automatically disabled when their respective validated target configuration is empty. Explicit enabled overrides do not bypass this prerequisite. Invalid configuration is not treated as empty; an otherwise enabled job retains its diagnostic execution. Filesystem capacity monitoring is independent of additional fstab mounts; RAID and Proxmox retain their existing profile rules. To monitor only selected services in a standard profile, use `monitoring-system.failed_units=false` and configure `services` below. This suppresses both global systemd-state and failed-unit queries; their output fields become null, never a fabricated healthy zero. Uptime and reboot-required remain collected.
 
 The job runner passes the validated setting to the collector as `SERVER_TOOLS_FAILED_UNITS`, including across user switches and timeouts. Direct manual collector/legacy runner calls default to failed-unit collection; set `SERVER_TOOLS_FAILED_UNITS=false` explicitly for a manual LXC test. Scheduler profile selection only affects scheduler-managed runs.
 
-Config snapshots include `details.monitoring_profile`, effective job enablement and the system job's `failed_units_enabled` inside `jobs` (also in the existing serialized `db.jobs`). The profile itself stays in details; no new top-level database projection field is introduced. Snapshots enumerate allowed fields explicitly and do not automatically copy every configuration value.
+Config snapshots include `details.monitoring_profile`, effective job enablement and `activation_reason`, and the system job's `failed_units_enabled` inside `jobs` (also in the existing serialized `db.jobs`). The profile itself stays in details; no new top-level database projection field is introduced. Snapshots enumerate allowed fields explicitly and do not automatically copy every configuration value.
 
 ## Effective numeric thresholds (decision 2026-12-21)
 
@@ -115,7 +115,7 @@ paths='{"/mnt/example":"warning","/mnt/backup":"error","/mnt/data":"critical"}'
 - **error**: an expected function is impaired or unavailable; timely intervention is required.
 - **critical**: essential functionality or data is at immediate risk; prompt intervention is required.
 
-The default `{}` selects no paths. Since the decision of 2026-12-19, an enabled job with no configured paths still runs and publishes a healthy observation (`collection_status=ok`, `category=info`, empty paths and violations). Up to 32 explicit absolute paths (maximum 1024 UTF-8 bytes each, no control characters or duplicate entries) are supported. Invalid settings are configuration errors. To disable the job independently, set `monitoring-paths.enabled=false` in `/etc/server-tools/scheduler/jobs.local.conf`.
+The default `{}` selects no paths. Since the decision of 2026-12-26, the scheduler does not launch a periodic job with no configured paths; this replaces the previous periodic healthy empty observation. A direct collector call or a removal racing with a scheduled launch still returns the existing empty observation (`collection_status=ok`, `category=info`, empty paths and violations). Up to 32 explicit absolute paths (maximum 1024 UTF-8 bytes each, no control characters or duplicate entries) are supported. Invalid settings are configuration errors. To disable the job independently, set `monitoring-paths.enabled=false` in `/etc/server-tools/scheduler/jobs.local.conf`.
 
 The read-only metadata lookup follows symlinks. Existing directories and files are accepted; it does not verify object type, mount identity, source, contents or read/write access. A directory may still exist after the loss of its underlying mount, including bind mounts passed to an LXC; use a path inside the expected data, if available, to detect that distinction. No directories or files are created; no mounts or services are repaired. Each lookup has a two-second subprocess timeout; the scheduler default timeout is 90 seconds for the complete job. As with other filesystem checks, an uninterruptible kernel operation can outlast a process timeout.
 
@@ -261,9 +261,8 @@ smart_devices='["/dev/nvme0n1","/dev/disk/by-id/ata-example"]'
 
 A valid empty list disables the periodic SMART job in the effective scheduler
 plan and configuration snapshot, even with an explicit job enablement override.
-It does not change any local configuration file. A change in effective SMART
-enablement also makes the next configuration snapshot due, independently of
-its normal period. Invalid configuration is not treated as an empty list.
+It does not change any local configuration file. A change in effective enablement or activation reason of any conditional job
+also makes the next configuration snapshot due, independently of its normal period. Invalid configuration is not treated as an empty list.
 A race with removal of the last device after launch validation suppresses
 the scheduled empty observation; no raw disk commands are issued.
 

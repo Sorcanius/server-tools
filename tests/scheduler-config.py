@@ -257,6 +257,7 @@ class PlanCacheTests(unittest.TestCase):
             sc.ROOT / 'lib/config.py': 'library code',
             sc.ROOT / 'lib/monitoring.py': 'monitoring code',
             sc.MONITORING: sc.MONITORING.read_text(),
+            sc.FSTAB: '/dev/sda1 / ext4 defaults 0 1\n',
             sc.LOCAL_MONITORING: "smart_devices='" + json.dumps(["/dev/sda"]) + "'",
 
         }
@@ -359,6 +360,79 @@ class PlanCacheTests(unittest.TestCase):
         self.unsafe.add(sc.LOCAL_MONITORING)
         self.assertIn('monitoring-smart', sc.read_plan(cached=True)['launch_tokens'])
 
+    def test_conditional_jobs_and_precedence(self):
+        self.files[sc.LOCAL / 'scheduler-groups.conf'] = 'base=enabled\nmonitoring=enabled'
+        self.files[sc.LOCAL_MONITORING] = ''
+        self.files[sc.FSTAB] = ('/dev/sda1 / ext4 defaults 0 1\n'
+                                '/dev/sda2 none swap sw 0 0\n'
+                                '/dev/cdrom /media/cdrom udf,iso9660 user,noauto 0 0\n')
+        self.files[sc.LOCAL / 'jobs.local.conf'] = '\n'.join(
+            job + '.enabled=true' for job in sc.CONDITIONAL_JOBS)
+        plan = sc.read_plan(cached=True)
+        for job in sc.CONDITIONAL_JOBS:
+            self.assertNotIn(job, plan['launch_tokens'])
+            self.assertEqual(plan['activation_reasons'][job], 'no_targets')
+            self.assertFalse(sc.read_job_inventory()[job]['enabled'])
+        self.assertIn('monitoring-filesystem', plan['launch_tokens'])
+
+        self.files[sc.LOCAL_MONITORING] = (
+            'smart_devices=\'["/dev/nonexistent"]\'\n'
+            'paths=\'["/does/not/exist"]\'\n'
+            'services=\'{"missing.service":"active"}\'')
+        self.files[sc.FSTAB] += '/dev/not-present /mnt/missing ext4 defaults 0 0\n'
+        plan = sc.read_plan(cached=True)
+        for job in sc.CONDITIONAL_JOBS:
+            self.assertIn(job, plan['launch_tokens'])
+            self.assertEqual(plan['activation_reasons'][job], 'enabled')
+        self.assertEqual(plan['monitoring_targets']['monitoring-paths'], {'/does/not/exist': 'warning'})
+        self.assertEqual(plan['monitoring_targets']['monitoring-services'], {'missing.service': 'active'})
+
+        self.files[sc.LOCAL / 'jobs.local.conf'] = 'monitoring-paths.enabled=false'
+        self.files[sc.LOCAL / 'scheduler-groups.conf'] = 'base=disabled\nmonitoring=lxc'
+        plan = sc.read_plan(cached=True)
+        self.assertEqual(plan['activation_reasons']['monitoring-smart'], 'job_disabled')
+        self.assertEqual(plan['activation_reasons']['monitoring-paths'], 'job_disabled')
+        self.assertEqual(plan['activation_reasons']['mount-check'], 'group_disabled')
+        self.assertIn('monitoring-services', plan['launch_tokens'])
+
+    def test_invalid_configuration_is_not_empty(self):
+        self.files[sc.LOCAL / 'scheduler-groups.conf'] = 'base=enabled\nmonitoring=enabled'
+        for local in ("paths='invalid'", "paths='[]'\npath_users='{\"/not-configured\":\"app\"}'",
+                      "services='invalid'", "smart_devices='invalid'"):
+            with self.subTest(local=local):
+                self.files[sc.LOCAL_MONITORING] = local
+                self.files[sc.FSTAB] = 'broken'
+                plan = sc.read_plan(cached=True)
+                job = ('monitoring-paths' if local.startswith('paths') else
+                       'monitoring-services' if local.startswith('services') else 'monitoring-smart')
+                for target in (job, 'mount-check'):
+                    self.assertIn(target, plan['launch_tokens'])
+                    self.assertEqual(plan['activation_reasons'][target], 'configuration_unknown')
+        self.unsafe.add(sc.FSTAB)
+        self.unsafe.add(sc.LOCAL_MONITORING)
+        plan = sc.read_plan(cached=True)
+        for job in sc.CONDITIONAL_JOBS:
+            self.assertIn(job, plan['launch_tokens'])
+            self.assertEqual(plan['activation_reasons'][job], 'configuration_unknown')
+
+    def test_fstab_selection(self):
+        for text, expected in (
+                ('', 'no_targets'),
+                ('# comment\n', 'no_targets'),
+                ('/dev/sda1 / ext4 defaults 0 1\n', 'no_targets'),
+                ('/dev/sda1 / ext4 defaults 0 1\n/dev/sda2 none swap sw 0 0\n', 'no_targets'),
+                ('/dev/cdrom /media/cdrom udf,iso9660 user,noauto 0 0\n', 'no_targets'),
+                ('/dev/sda2 /mnt/space\\040dir ext4 nofail 0 0\n', 'required'),
+                ('server:/path /mnt/test nfs defaults 0 0\n', 'required'),
+                ('/dev/sda1 / ext4 defaults 0 1\nbroken\n', 'configuration_unknown'),
+                ('/dev/sda1 / ext4 defaults 0 bad\n', 'configuration_unknown'),
+                (None, 'configuration_unknown')):
+            with self.subTest(text=text):
+                self.assertEqual(sc.mount_requirement(text), expected)
+        with patch.object(sc.subprocess, 'run', side_effect=OSError('unavailable')):
+            self.assertEqual(sc.mount_requirement('/dev/sda1 / ext4 defaults 0 1\n'),
+                             'configuration_unknown')
+
     def test_corrupt_missing_and_unsafe_cache(self):
         expected = sc.read_plan(cached=True)
         for corrupt in ('{', '[]', '{}', '{"key":null,"plan":"x","digest":"x"}'):
@@ -389,7 +463,8 @@ class PlanCacheTests(unittest.TestCase):
             inventory = json.loads(output.getvalue())
         self.assertFalse(self.cache.exists())
         self.assertEqual(inventory['debian-update'],
-                         {'enabled': True, 'script': '/opt/server-tools/jobs/debian-update/run.sh'})
+                         {'enabled': True, 'script': '/opt/server-tools/jobs/debian-update/run.sh',
+                          'activation_reason': 'enabled'})
         self.assertFalse(inventory['monitoring-smart']['enabled'])
         self.assertFalse(inventory['monitoring-proxmox']['enabled'])
         self.assertTrue(inventory['monitoring-cpu']['enabled'])
@@ -413,7 +488,8 @@ class PlanCacheTests(unittest.TestCase):
         for definition in (base, base + '|debian-update|true|null'):
             self.files[sc.JOBS] = definition + '\n'
             self.assertEqual(sc.read_job_inventory(),
-                             {'debian-update': {'enabled': True, 'script': '/opt/server-tools/new.sh'}})
+                             {'debian-update': {'enabled': True, 'script': '/opt/server-tools/new.sh',
+                                                'activation_reason': 'enabled'}})
         self.files[sc.LOCAL / 'jobs.local.conf'] = 'debian-update.schedule=0 4 31 2 *'
         self.assertFalse(sc.read_job_inventory()['debian-update']['enabled'])
         self.files[sc.JOBS] = base + '|invalid'

@@ -12,11 +12,13 @@ import grp
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
 import config as cfg
-from monitoring import configured_smart_devices
+from monitoring import (configured_smart_devices, configured_services,
+                        configured_paths, configured_path_users)
 
 ROOT = Path(__file__).resolve().parents[1]
 JOBS = ROOT / 'config/jobs.conf'
@@ -26,6 +28,9 @@ PLAN_CACHE = Path('/run/server-tools/locks/scheduler-plan.json')
 IDENTITY = Path('/etc/server-tools/device-id')
 MONITORING = ROOT / 'config/monitoring.conf'
 LOCAL_MONITORING = Path('/etc/server-tools/jobs/monitoring.conf')
+FSTAB = Path('/etc/fstab')
+CONDITIONAL_JOBS = ('monitoring-smart', 'monitoring-paths', 'monitoring-services', 'mount-check')
+TRUE = ('true', '1', 'yes', 'on', 'enabled')
 
 # Declarative job-default overlays; resolution is shared by dispatch and snapshots.
 MONITORING_PROFILES = {
@@ -327,17 +332,87 @@ def validate_checkout():
         raise ValueError('Device identity mismatch')
 
 
-def smart_unconfigured():
-    """Only proven empty configuration suppresses periodic SMART monitoring."""
+def mount_requirement(text):
+    """Use the mount-check fstab selection, without checking any live mount.
+
+    Parse the securely read bytes with libmount (findmnt); do not reopen fstab.
+    A parse failure, warning, or ambiguous result is never proof of emptiness.
+    """
+    if text is None or '\0' in text:
+        return 'configuration_unknown'
+    entries = []
+    for line in text.splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith('#'):
+            continue
+        # The dump/pass fields are optional. Reject ambiguous records even
+        # when libmount would silently ignore their trailing fields.
+        fields = fields[:next((i for i, v in enumerate(fields) if v.startswith('#')), len(fields))]
+        if not (4 <= len(fields) <= 6) or any(
+                not re.fullmatch(r'[0-9]+', v) for v in fields[4:]):
+            return 'configuration_unknown'
+        entries.append(fields)
+    if not entries:
+        return 'no_targets'
+    try:
+        # A regular anonymous Linux file lets findmnt read the exact validated
+        # input; no writable temporary pathname, disk probe or live mount access.
+        with os.fdopen(os.memfd_create('server-tools-fstab'), 'w+b') as data:
+            data.write(text.encode('utf-8'))
+            data.seek(0)
+            result = subprocess.run(
+                ['/usr/bin/findmnt', '--fstab', '--tab-file',
+                 f'/proc/self/fd/{data.fileno()}', '--noheadings', '--raw',
+                 '--output', 'TARGET,FSTYPE,OPTIONS'],
+                pass_fds=(data.fileno(),), capture_output=True, text=True,
+                errors='strict', timeout=5, env=dict(os.environ, LC_ALL='C'))
+        if result.returncode != 0 or result.stderr:
+            return 'configuration_unknown'
+        rows = [line.split() for line in result.stdout.splitlines()]
+        if len(rows) != len(entries) or any(len(row) not in (2, 3) for row in rows):
+            return 'configuration_unknown'
+        for row in rows:
+            target, fstype = row[:2]
+            options = row[2].split(',') if len(row) == 3 else []
+            if target not in ('/', 'none') and fstype != 'swap' and 'noauto' not in options:
+                # A configured but absent/broken mount remains a target.
+                return 'required'
+        return 'no_targets'
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 'configuration_unknown'
+
+
+def read_requirements():
+    """Capture conditional job requirements from configuration, not health."""
+    needs = dict.fromkeys(CONDITIONAL_JOBS, 'configuration_unknown')
+    targets = {}
     try:
         default, _ = cfg.read_secure(MONITORING)
         local, _ = cfg.read_secure(LOCAL_MONITORING, optional=True,
                                    gid=grp.getgrnam('server-tools').gr_gid, mode=0o640)
         settings = cfg.effective(default, local or '', MONITORING, LOCAL_MONITORING)
-        return not configured_smart_devices(settings['smart_devices'])
-    except (cfg.ConfigError, ValueError, KeyError, TypeError):
-        # Keep the existing job/configuration-error path for invalid settings.
-        return False
+    except (cfg.ConfigError, ValueError, KeyError, TypeError, RecursionError):
+        settings = {}
+    for job, key, parser in (
+            ('monitoring-smart', 'smart_devices', configured_smart_devices),
+            ('monitoring-paths', 'paths', configured_paths),
+            ('monitoring-services', 'services', configured_services)):
+        try:
+            configured = parser(settings[key])
+            if job == 'monitoring-paths':
+                configured_path_users(settings.get('path_users', '{}'), configured)
+            needs[job] = 'required' if configured else 'no_targets'
+            if key in ('paths', 'services'):
+                # Only the existing snapshot allowlist; never path user names.
+                targets[job] = configured
+        except (ValueError, KeyError, TypeError, RecursionError):
+            # Preserve the collector's existing configuration-error path.
+            pass
+    try:
+        needs['mount-check'] = mount_requirement(cfg.read_secure(FSTAB)[0])
+    except cfg.ConfigError:
+        pass
+    return needs, targets
 
 
 def read_inputs():
@@ -360,11 +435,12 @@ def read_inputs():
             device_delay_factor(identity)
         except ValueError:
             raise cfg.ConfigError('CONFIG_INVALID_VALUE', IDENTITY) from None
-    return (jobs_text, settings_template, settings_local, *local_texts, identity, smart_unconfigured()), settings
+    return (jobs_text, settings_template, settings_local, *local_texts, identity, read_requirements()), settings
 
 
 def resolve_plan(inputs, settings):
-    jobs_text, _, _, groups_text, overrides_text, identity, smart_empty = inputs
+    jobs_text, _, _, groups_text, overrides_text, identity, requirements = inputs
+    needs, targets = requirements
     central = defaults(jobs_text)
     result = []
     local_overrides = {}
@@ -395,10 +471,23 @@ def resolve_plan(inputs, settings):
                 raise cfg.ConfigError('CONFIG_INVALID_VALUE', target, key=key)
         result.append(values)
     result[0], result[1], profile = resolve_monitoring_profile(*result, local_overrides)
-    # A configured device is a prerequisite, even with an explicit enabled=true.
-    # This is effective enablement only; never rewrite a local override.
-    if smart_empty and 'monitoring-smart.enabled' in result[1]:
-        result[1]['monitoring-smart.enabled'] = 'false'
+    # Apply requirements after local overrides, without changing their files.
+    # An explicit disable or group/profile gate always takes precedence.
+    activation_reasons = {}
+    for job, group, *_ in job_definitions(jobs_text):
+        key = job + '.enabled'
+        configured_enabled = result[1][key].lower() in TRUE
+        if needs.get(job) == 'no_targets':
+            result[1][key] = 'false'
+        if result[0][group].lower() not in TRUE:
+            reason = 'group_disabled'
+        elif not configured_enabled:
+            reason = 'job_disabled'
+        elif needs.get(job) == 'no_targets':
+            reason = 'no_targets'
+        else:
+            reason = 'configuration_unknown' if needs.get(job) == 'configuration_unknown' else 'enabled'
+        activation_reasons[job] = reason
     intervals = {key[:-len('.schedule')]: nominal_interval_seconds(value)
                  for key, value in result[1].items() if key.endswith('.schedule')}
     for key, value in result[1].items():
@@ -408,18 +497,22 @@ def resolve_plan(inputs, settings):
                 raise cfg.ConfigError('CONFIG_INVALID_VALUE', LOCAL / 'jobs.local.conf', key=key)
     plans = effective_delay_plans(result[1], local_overrides, settings, identity)
     tokens = launch_tokens(jobs_text, result[0], result[1], plans)
+    for job, reason in activation_reasons.items():
+        if reason in ('enabled', 'configuration_unknown') and job not in tokens:
+            activation_reasons[job] = 'schedule_unavailable'
     return dict(groups=result[0], jobs=result[1], monitoring_profile=profile, intervals=intervals,
                 delay_plans=plans, launch_tokens=tokens,
+                activation_reasons=activation_reasons, monitoring_targets=targets,
                 snapshot_settings={k: settings[k] for k in ('snapshot_interval_s',
                     'asymptotic_time_limit', 'damping_multiplier')})
 
 
 def plan_key(inputs):
     # A checkout can change the resolver without changing any configuration.
-    # Hash the actual code as well as the exact securely read configuration.
+    # Hash the actual code, securely read scheduler inputs and resolved requirements.
     code = [cfg.read_secure(path)[0] for path in
             (ROOT / 'scheduler/configuration.py', ROOT / 'lib/config.py', ROOT / 'lib/monitoring.py')]
-    return sha256(json.dumps([1, inputs, code], ensure_ascii=True).encode()).hexdigest()
+    return sha256(json.dumps([2, inputs, code], ensure_ascii=True).encode()).hexdigest()
 
 
 def read_plan_cache(key):
@@ -438,7 +531,8 @@ def read_plan_cache(key):
                     plan = json.loads(payload)
                     if isinstance(plan, dict) and set(plan) == {
                             'groups', 'jobs', 'monitoring_profile', 'intervals',
-                            'delay_plans', 'launch_tokens', 'snapshot_settings'}:
+                            'delay_plans', 'launch_tokens', 'snapshot_settings',
+                            'activation_reasons', 'monitoring_targets'}:
                         return plan, True
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             pass
@@ -486,12 +580,13 @@ def read_job_inventory():
     """Uncached, read-only view of job identity, launch eligibility and script.
 
     Resolve and project the same securely read configuration inputs. Keep the
-    ordinary plan/cache contract unchanged; diagnostic readers never write it.
+    same effective plan and activation reasons; diagnostic readers never write the cache.
     """
     inputs, settings = read_inputs()
     plan = resolve_plan(inputs, settings)
     return {
-        job: {'enabled': job in plan['launch_tokens'], 'script': script}
+        job: {'enabled': job in plan['launch_tokens'], 'script': script,
+              'activation_reason': plan['activation_reasons'][job]}
         for job, _, _, _, _, _, script, _, _, _ in job_definitions(inputs[0])
     }
 
