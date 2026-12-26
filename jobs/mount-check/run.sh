@@ -50,9 +50,20 @@ if [[ ! -r "$FSTAB" ]]; then
 fi
 
 if (( FINAL_RC == 0 )); then
-    if targets=$(findmnt --fstab --tab-file "$FSTAB" --noheadings --raw --output TARGET 2>&1); then
-        while IFS= read -r target; do
-            [[ -n "$target" && "$target" != / && "$target" != none ]] || continue
+    if targets=$(findmnt --fstab --tab-file "$FSTAB" --noheadings --raw --output TARGET,FSTYPE,OPTIONS 2>&1); then
+        while read -r target fstype options; do
+            [[ -n "$target" && "$target" != / ]] || continue
+            if [[ "$fstype" == swap ]]; then
+                printf 'Überspringe: %s (swap)\n' "$target"
+                continue
+            fi
+            [[ "$target" != none ]] || continue
+            if [[ ",$options," == *,noauto,* ]]; then
+                printf 'Überspringe: %s (noauto)\n' "$target"
+                continue
+            fi
+            # findmnt --raw escapes unsafe characters (e.g. spaces) as \xNN.
+            printf -v target '%b' "$target"
             MOUNTPOINTS+=("$target")
         done <<< "$targets"
     else
