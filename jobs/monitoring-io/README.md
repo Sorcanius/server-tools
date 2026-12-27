@@ -1,0 +1,50 @@
+# monitoring-io
+
+Sammelt Netzwerk- und Blockgeräte-I/O sowie I/O-Pressure für den sichtbaren Systembereich. Liefert kumulative Messzähler für die Beobachtung von Datenverkehr und I/O-Last, keine lokal berechneten Durchsatzraten.
+
+## Betrieb und Aktivierung
+
+| Einstellung | Zentraler Standard |
+| --- | --- |
+| Gruppe | `monitoring` |
+| Cron-Zeitplan | `* * * * *` |
+| Ausführungsbenutzer | `server-tools` |
+| Timeout | 15 s |
+| Random-Delay (Fallback) | 0 s |
+| Job-Run-Telemetrie | `false` |
+
+Aktivierung und lokale Zeitplan-/Job-Overrides: [Job-Betrieb](../README.md#betrieb-und-konfiguration). Die tatsächliche Startzeit kann durch die automatische Startverzögerung abweichen. Die wirksamen Profilregeln stehen unter [Monitoring](../../docs/monitoring.md#monitoring-profiles-decision-2026-12-18). 
+
+Einstieg: [`run.sh`](run.sh), installiert unter `/opt/server-tools/jobs/monitoring-io/run.sh`.
+
+## Datenquelle und Verarbeitung
+
+- `/proc/net/dev`: Empfangs-/Sende-Bytes, Pakete, Fehler und Drops je Interface außer lo. `/sys/class/net/<interface>/` liefert MAC, Linkstatus, MTU und ggf. Geschwindigkeit in Mbit/s; `ip -j address show` ergänzt IP-Adressen.
+- Auf Systemen (nicht im Container): `/proc/diskstats` zusammen mit `/sys/block`, ohne loop/ram/zram. Ganze Blockgeräte mit Major/Minor, Lese-/Schreiboperationen, Bytes (512 Byte pro Kernel-Sektor), Millisekundenzählern und laufenden Operationen.
+- Bei RBD-Geräten `rbdN`: zusätzliche lokale Zuordnungsdaten aus `/sys/block/rbdN/device` sowie dev/diskseq. Der Collector prüft die Gerätegeneration vor und nach dem Counter-Read; bei Wiederverwendung oder Diskrepanz werden Zuordnungsdaten verworfen, nicht die I/O-Zeile. Kein Ceph-/Proxmox-Kommando.
+- PSI: `/proc/pressure/io` (System) bzw. `/sys/fs/cgroup/io.pressure` (verifizierter Container); Block-I/O ist im Container bewusst null. Keine eigene Zielauswahl oder Grenzwerte.
+
+## Ausgabe und Auswertung
+
+MQTT: `home/device/server-tools/monitoring-io/<category>/<fqdn>` (Schema 2, DB-Projektion Version 3 bei neuen Ereignissen). `interfaces`, `block_io`, `io_psi` in `details`, strukturiert bzw. als JSON-Text in `db`. RBD-Zeilen enthalten optional `rbd` mit Cluster-FSID, Pool/ID, Namespace, Image/ID, Snapshot/ID, `diskseq`, `vmid_hint` (nur Hinweis), `source=node` und `status` (`ok`, `partial`, `unverified`, `unknown`).
+
+Keine Ressourcenverletzungen für hohe I/O-Last in diesem Job. Zähler beziehen sich auf die jeweilige Identität/Boot-ID; fehlende Felder oder Mapping-Metadaten dürfen nicht als 0 oder als sichere Gastzuordnung interpretiert werden. [RBD-Feldvertrag](../../docs/monitoring.md#kernel-rbd-mapping-metadata-decision-2026-12-23).
+
+## Diagnose und manuelle Ausführung
+
+Lokale Datenerhebung ohne MQTT (auf dem installierten Zielsystem):
+
+```bash
+printf '{}\n' | sudo -u server-tools /usr/bin/python3 -I -B \
+    /opt/server-tools/lib/monitoring-collect.py io | jq .
+```
+
+Echte einmalige Prüfung mit dem effektiven Job-Benutzer und Timeout; die erste Zeile zeigt nur die Ausführungsparameter, die zweite sendet die fachliche Meldung und Job-Run-Telemetrie. Auch bei deaktiviertem periodischem Job möglich, ohne ihn zu aktivieren:
+
+```bash
+sudo /opt/server-tools/tools/system-failed/monitoring-reset.sh check monitoring-io
+sudo /opt/server-tools/tools/system-failed/monitoring-reset.sh check monitoring-io --apply
+sudo tail -n 50 /var/log/server-tools/jobs/monitoring-io.log
+```
+
+Ein erfolgreicher Prüflauf bestätigt die Übertragung, nicht zwingend einen gesunden Messwert. Siehe [manuelle Prüfungen](../../scheduler/README.md#job-telemetrie).

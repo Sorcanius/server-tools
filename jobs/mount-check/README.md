@@ -25,3 +25,47 @@ nicht gemounteter Zielpfad wird direkt als Fehler gemeldet. Bei nachweislich
 leerer Auswahl wird die echte Meldung `info / no_mountpoints` übertragen.
 Die fachliche Meldung muss bestätigt sein, bevor ein erfolgreicher Jobabschluss
 gemeldet werden kann; Zeitplan und Konfiguration bleiben unverändert.
+
+## Quellen und Befehle
+
+Der Job liest die konfigurierte Mount-Auswahl mit `findmnt --fstab --tab-file /etc/fstab --noheadings --raw --output TARGET,FSTYPE,OPTIONS`.
+Für jeden ausgewählten Zielpfad prüft er `mountpoint -q` und die
+Erreichbarkeit mit `timeout 5 stat`. Im regulären Lauf versucht er bei
+fehlendem Mount `timeout 30 mount <Mountpoint>`; bei nicht erreichbarem
+Mount ermittelt `systemd-escape --path --suffix=mount` die Mount-Unit und
+der Job führt `systemctl reset-failed` sowie `timeout 30 systemctl restart`
+für diese Unit aus. Nach zwei Sekunden wird erneut geprüft. Ein
+uninterruptibler Kernelzugriff kann einen Timeout überdauern.
+
+Gruppe `base`, root, nominell jede Stunde zur Minute 0, 600 s Timeout,
+300 s Fallback-Delay (automatischer Offset ist standardmäßig aktiv),
+Job-Run-Telemetrie true. [Lokale Konfiguration](../README.md#betrieb-und-konfiguration).
+Die Zielauswahl wird über /etc/fstab gesteuert, nicht über monitoring.conf;
+`mount-check.enabled=false` in jobs.local.conf deaktiviert den Einzeljob.
+
+## Ausgabe und Diagnose
+
+MQTT-Topic `home/device/server-tools/mount-check/<category>/<fqdn>`.
+Kategorie success bei erreichbaren Mounts, warning bei erfolgreicher Reparatur,
+error bei weiterhin fehlenden/nicht erreichbaren Mounts, unknown bei
+Fstab-Fehler, info bei keiner Auswahl. `details.checked`, `repaired`,
+`failed`, `reason`, `legacy_status` werden in die DB-Projektion übernommen;
+Arrays sind dort JSON-Text. Keine direkte Datenbankverbindung.
+
+```bash
+findmnt --fstab --tab-file /etc/fstab --output TARGET,FSTYPE,OPTIONS
+mountpoint -q /mnt/example; echo "$?"
+timeout 5 stat /mnt/example
+sudo tail -n 50 /var/log/server-tools/jobs/mount-check.log
+```
+
+Echte einmalige Nur-Lese-Prüfung mit Vorschau und anschließender bewusster
+Ausführung (MQTT mit Zustellbestätigung, keine Reparatur):
+
+```bash
+sudo /opt/server-tools/tools/system-failed/monitoring-reset.sh mount-check
+sudo /opt/server-tools/tools/system-failed/monitoring-reset.sh mount-check --apply
+```
+
+Das direkte `run.sh` ohne manuellen Prüfmodus kann Mounts reparieren und
+verändern; für die Diagnose den oben gezeigten manuellen Prüflauf verwenden.
