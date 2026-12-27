@@ -60,3 +60,117 @@ jq -e '
     .details.manual_reset == true and (.db | has("job_id") | not)
 ' <<< "$event" >/dev/null
 echo 'Manual monitoring reset preview and MQTT contract tests passed (offline).'
+
+# Additional target-specific state assertions; no invented numeric samples,
+# unit lists, scheduler metadata or other objects.
+reject raid /dev/md0
+reject raid md0 extra
+reject system failed-units
+reject system reboot-required extra
+for kind in raid system; do
+    case "$kind" in
+        raid) target=md127; service=monitoring-raid;;
+        system) target=reboot-required; service=monitoring-system;;
+    esac
+    preview=$(bash "$reset" "$kind" "$target")
+    event=$(mqtt_build_event info "$service" "$(jq -r '.message' <<< "$preview")" 0 "$(jq -c '.details' <<< "$preview")")
+    jq -e --arg service "$service" '
+        .service.name == $service and .details.manual_reset == true
+        and .db.collection_status == "ok" and (.db.violations | fromjson) == []
+        and (.db | has("job_id") | not)
+        and (if $service == "monitoring-raid" then
+            (.db.arrays | fromjson) == [{name:"md127",array_state:"active",degraded:0}]
+        else .db.reboot_required == false and (.db | has("failed_unit_names") | not)
+            and (.db | has("failed_units") | not) end)
+    ' <<< "$event" >/dev/null
+done
+
+# Test the real target parser without touching installed declarations.
+python3 -I -B - "$repo/tools/system-failed/reset-targets.py" <<'PY'
+import runpy
+import sys
+import tempfile
+from pathlib import Path
+m = runpy.run_path(sys.argv[1])
+targets = m["configured_targets"]
+settings = {"services": '{"a.service":"inactive","b.service":"active"}',
+            "paths": '{"/mnt/a b":"critical","/mnt/c":"warning"}',
+            "smart_devices": '["/dev/disk/by-id/example","/dev/sda","/dev/sda"]'}
+assert targets("service", settings) == [
+    {"target": "a.service", "option": "inactive"},
+    {"target": "b.service", "option": "active"}]
+assert targets("path", settings)[0] == {"target": "/mnt/a b", "option": "critical"}
+assert targets("smart", settings) == [
+    {"target": "/dev/disk/by-id/example", "option": ""},
+    {"target": "/dev/sda", "option": ""}]
+assert targets("path", {"paths": "[]"}) == []
+try:
+    targets("smart", {"smart_devices": '["/etc/example"]'})
+except ValueError:
+    pass
+else:
+    raise AssertionError("Invalid SMART declaration accepted")
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / "md127/md").mkdir(parents=True)
+    (root / "sda").mkdir()
+    assert m["raid_targets"](root) == [{"target": "md127", "option": ""}]
+PY
+
+# Use a private test copy with its publication function replaced by a capture
+# sink. It is impossible for this test copy to send to a live broker.
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+export RESET_TEST_CAPTURE="$fixture/capture"
+python3 -I -B - "$reset" "$fixture/monitoring-reset.sh" <<'PY'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+start = source.index("publish_reset() (")
+end = source.index("\n# Return one indexed value.", start)
+stub = """publish_reset() (
+    jq -cn --arg target "$1" --arg service "$2" --arg message "$3" --argjson details "$4" '
+        {target:$target,service:$service,message:$message,details:$details}' >> "$RESET_TEST_CAPTURE"
+)
+"""
+Path(sys.argv[2]).write_text(source[:start] + stub + source[end:])
+PY
+cat > "$fixture/reset-targets.py" <<'PY'
+import json
+import sys
+rows = {
+    "service": [{"target": "example.service", "option": "inactive"}],
+    "path": [{"target": "/mnt/example space", "option": "critical"}],
+    "smart": [{"target": "/dev/disk/by-id/example", "option": ""}],
+    "raid": [{"target": "md127", "option": ""}],
+}
+print(json.dumps(rows[sys.argv[1]]))
+PY
+menu="$fixture/monitoring-reset.sh"
+# Empty input, back, unknown input, unsupported components, rejection and EOF
+# at confirmation must never invoke the capture sink.
+for input in '' $'0\n' $'4\n0\n0\n' $'1\n2\n3\n7\n9\n11\n12\n13\n0\n' \
+        $'4\n1\nn\n0\n' $'5\n1\n\n0\n' $'8\n1\n' \
+        $'4\n2\n/dev/../invalid\n0\n' $'bad\n999999999999999999999\n0\n'; do
+    printf '%s' "$input" | bash "$menu" --interactive >/dev/null 2>&1
+    [[ ! -e "$RESET_TEST_CAPTURE" ]]
+done
+# Each approved selection sends exactly its displayed target, using the
+# configured option or a manually chosen option for an absent object.
+output=$(printf '5\n1\nj\n6\n1\nj\n4\n2\n/dev/removed\nja\n10\n1\nJ\n8\n1\nj\n0\n' | bash "$menu")
+grep -Fq 'example.service (inactive)' <<< "$output"
+grep -Fq '/mnt/example space (critical)' <<< "$output"
+jq -es '
+    length == 5 and
+    .[0].details.services == [{name:"example.service",expected:"inactive",active:"inactive",sub:"dead",load:"loaded",status:"ok"}] and
+    .[1].details.paths == [{path:"/mnt/example space",configured_severity:"critical",status:"ok",exists:true}] and
+    .[2].details.disks[0].device == "/dev/removed" and
+    .[3].details.arrays[0].name == "md127" and
+    .[4].details.reboot_required == false
+' "$RESET_TEST_CAPTURE" >/dev/null
+rm -f -- "$RESET_TEST_CAPTURE"
+printf '5\n2\nremoved.service\n1\nj\n6\n2\n/old mount\n2\nj\n0\n' | bash "$menu" >/dev/null
+jq -es 'length == 2 and .[0].details.services[0].expected == "active"
+    and .[1].details.paths[0].path == "/old mount"
+    and .[1].details.paths[0].configured_severity == "error"' "$RESET_TEST_CAPTURE" >/dev/null
+echo 'Guided reset menu, target discovery, cancellation and captured publication tests passed (offline).'

@@ -29,6 +29,7 @@ ROOT_EXEC = (
     'jobs/monitoring-proxmox/run.sh',
     'jobs/monitoring-proxmox-storage/run.sh',
     'tools/system-failed/system-failed-reset.sh',
+    'tools/system-failed/monitoring-reset.sh',
     'tools/legacy-check/legacy-check.sh',
     'tools/legacy-check/legacy-check.py',
 )
@@ -53,6 +54,7 @@ ROOT_READ = (
     'config/logrotate.conf',
     'lib/framework-events.sh',
     'tools/legacy-check/rules.conf',
+    'tools/system-failed/reset-targets.py',
     'projects/project-zomboid/systemd/zomboid.service',
     'projects/project-zomboid/systemd/zomboid.socket',
 )
