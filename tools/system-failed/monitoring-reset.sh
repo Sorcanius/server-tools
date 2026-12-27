@@ -3,7 +3,7 @@
 # An explicit synthetic OK observation applies to one selected fault object.
 # SMART reset added by decision 2026-12-24 (time not recorded).
 # Interactive selection and additional isolated state resets: 2026-12-27.
-# It is not a measurement, does not repair anything, and does not change config.
+# Additional manual checks: real observations, no repairs or configuration changes.
 set -Eeuo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
@@ -18,11 +18,15 @@ Usage:
   bash monitoring-reset.sh smart DEVICE_PATH [--apply]
   bash monitoring-reset.sh raid ARRAY_NAME [--apply]
   bash monitoring-reset.sh system reboot-required [--apply]
+  sudo bash monitoring-reset.sh check JOB_ID [--apply]
+  sudo bash monitoring-reset.sh mount-check [--apply]
 
 With arguments, without --apply the proposed details are shown only.
 With --apply (or explicit menu confirmation), root sends
 one explicit manual OK observation for the selected local object, regardless
 of its actual state or configuration. Defaults: active / warning.
+The check/mount-check commands instead run a real, one-time diagnostic job
+with lifecycle telemetry, without enabling it or repairing anything.
 No repair or configuration change. A later real fault can be reported again.
 HELP
 }
@@ -122,6 +126,69 @@ publish_reset() (
 
 )
 
+
+# Only checks with a known read-only manual execution contract; never run
+# package updates, project updates or arbitrary paths from this tool.
+CHECK_JOBS=(monitoring-cpu monitoring-memory monitoring-filesystem monitoring-io
+    monitoring-proxmox monitoring-proxmox-storage mount-check monitoring-services
+    monitoring-paths monitoring-smart monitoring-system monitoring-raid
+    monitoring-inventory heartbeat)
+
+check_job_allowed() {
+    local candidate
+    for candidate in "${CHECK_JOBS[@]}"; do
+        [[ "$1" != "$candidate" ]] || return 0
+    done
+    return 1
+}
+
+check_plan() {
+    local job=$1 plan
+    check_job_allowed "$job" || { echo "monitoring-reset: unsupported check job" >&2; return 2; }
+    (( EUID == 0 )) || { echo "monitoring-reset: root required to read effective job settings" >&2; return 1; }
+    plan=$(/usr/bin/python3 -I -B -S /opt/server-tools/scheduler/configuration.py read) || return 1
+    # Reuse the effective user/timeout and the optional failed-unit setting.
+    # A disabled job remains eligible for a real manual check.
+    jq -ce --arg job "$job" '
+        .jobs[$job+".user"] as $user | .jobs[$job+".timeout"] as $timeout
+        | .activation_reasons[$job] as $reason
+        | if ($user|type) == "string" and ($timeout|type) == "string" and ($reason|type) == "string"
+          then {action:"run_check",job_id:$job,script:("/opt/server-tools/jobs/"+$job+"/run.sh"),
+                user:$user,timeout_s:($timeout|tonumber),enabled:(.launch_tokens|has($job)),
+                activation_reason:$reason,run_telemetry:true,repairs_allowed:false,
+                failed_units:(if $job=="monitoring-system" then
+                    (.jobs[$job+".failed_units"]|ascii_downcase|IN("true","yes","on","enabled","1"))
+                    else true end)}
+          else error("Check job unavailable") end
+    ' <<< "$plan"
+}
+
+run_check() (
+    local job=$1 preview=$2 current user timeout failed_units run_id slot rc runtime=/run/server-tools/locks
+    (( EUID == 0 )) || die 'Root required for --apply'
+    [[ -d "$runtime" && ! -L "$runtime" && -f "$runtime/repository.lock" && ! -L "$runtime/repository.lock" ]] || die 'server-tools runtime unavailable'
+    exec 8<>"$runtime/repository.lock" || die 'Unable to open repository lock'
+    flock -s -w 10 8 || die 'Repository busy'
+    [[ ! -e /var/lib/server-tools/bootstrap/checkout-incomplete && ! -L /var/lib/server-tools/bootstrap/checkout-incomplete ]] || die 'Checkout incomplete'
+    current=$(check_plan "$job") || die 'Unable to validate check plan'
+    [[ "$current" == "$preview" ]] || die 'Check settings changed; retry with new preview'
+    user=$(jq -er '.user' <<< "$current") || die 'Check user unavailable'
+    timeout=$(jq -er '.timeout_s' <<< "$current") || die 'Check timeout unavailable'
+    failed_units=$(jq -r '.failed_units' <<< "$current") || die 'Check settings unavailable'
+    slot=$(date +%s) || die 'Unable to read current time'
+    IFS= read -r run_id < /proc/sys/kernel/random/uuid || die 'Unable to create run ID'
+    # Existing runner locks, timeout, real run ID and lifecycle reporting.
+    # No scheduler token or cron interval: intentional immediate manual run.
+    if /usr/bin/bash /opt/server-tools/scheduler/run-job.sh "$job" \
+        "/opt/server-tools/jobs/$job/run.sh" "$user" "$timeout" null 0 "" "$slot" "$run_id" true null "" true "$failed_units"; then
+        printf 'Prüflauf %s abgeschlossen; Fach- und Abschlussmeldung bestätigt. Fachlichen Zustand im Monitoring prüfen.\n' "$job"
+    else
+        rc=$?
+        printf 'Prüflauf %s fehlgeschlagen, übersprungen oder Zustellung nicht bestätigt (Exit-Code %s).\n' "$job" "$rc" >&2
+        exit "$rc"
+    fi
+)
+
 # Return one indexed value. Exact string comparisons prevent arithmetic
 # interpretation of user input. EOF always cancels without publication.
 choose() {
@@ -190,40 +257,56 @@ choose_target() {
 }
 
 interactive() {
-    local selection selected_target selected_option chosen_kind answer preview service message details
+    local selection selected_target selected_option chosen_kind answer preview service message details check_job
     local -a args
     while :; do
         printf '\n=== Server-Tools: Monitoring zurücksetzen ===\n'
         choose "Welche Komponente?" \
-            'CPU (noch kein gezielter Reset)' \
-            'RAM / Swap (noch kein gezielter Reset)' \
-            'Dateisystem-Auslastung (noch kein gezielter Reset)' \
+            'CPU – echte Prüfung' \
+            'RAM / Swap – echte Prüfung' \
+            'Dateisystem-Auslastung – echte Prüfung' \
             'SMART – Laufwerk' \
             'systemd – überwachter Dienst' \
             'Pfadüberwachung' \
-            'Mount-Check (noch kein gezielter Reset)' \
+            'Mount-Check – Prüfung ohne Reparatur' \
             'Systemzustand – Neustart erforderlich' \
-            'I/O (kein gezielter Reset)' \
+            'I/O – echte Prüfung' \
             'Linux md-RAID – Array' \
-            'Proxmox (noch kein gezielter Reset)' \
-            'Proxmox Storage (noch kein gezielter Reset)' \
-            'Job-Ausführung (noch kein gezielter Reset)' || return 0
+            'Proxmox – echte Prüfung' \
+            'Proxmox Storage – echte Prüfung' \
+            'Job-Ausführung – Prüfjob auswählen' || return 0
+        check_job=
         case "$selection" in
             4) chosen_kind=smart;;
             5) chosen_kind=service;;
             6) chosen_kind=path;;
             8) chosen_kind=system;;
             10) chosen_kind=raid;;
-            1|2|3)
-                printf 'Ein gezielter Reset ohne erfundene Messwerte benötigt eine eigene Auswertungsschnittstelle. Keine Meldung gesendet.\n'
-                continue;;
-            7|13)
-                printf 'Ein einzelnes Objekt kann nicht sicher durch ein künstliches Job-Ergebnis zurückgesetzt werden. Keine Meldung gesendet.\n'
-                continue;;
-            9|11|12)
-                printf 'Für diese Komponente ist kein isolierter Reset im vorhandenen Vertrag vorhanden. Keine Meldung gesendet.\n'
-                continue;;
+            1) check_job=monitoring-cpu;;
+            2) check_job=monitoring-memory;;
+            3) check_job=monitoring-filesystem;;
+            7) check_job=mount-check;;
+            9) check_job=monitoring-io;;
+            11) check_job=monitoring-proxmox;;
+            12) check_job=monitoring-proxmox-storage;;
+            13)
+                choose "Welcher Prüfjob soll einmalig ausgeführt werden?" "${CHECK_JOBS[@]}" || continue
+                check_job=${CHECK_JOBS[selection-1]};;
         esac
+        if [[ -n "$check_job" ]]; then
+            if ! preview=$(check_plan "$check_job"); then
+                printf 'Prüfjob nicht verfügbar; keine Ausführung.\n'
+                continue
+            fi
+            jq . <<< "$preview" || continue
+            printf '\nEchte einmalige Prüfung, ohne Reparatur oder Änderung des Zeitplans.\nJetzt ausführen? [j/N]: '
+            IFS= read -r answer || return 0
+            case "$answer" in
+                j|J|ja|Ja|JA) run_check "$check_job" "$preview" || true;;
+                *) printf 'Abgebrochen; keine Ausführung.\n';;
+            esac
+            continue
+        fi
         if [[ "$chosen_kind" == system ]]; then
             choose "Welcher Systemzustand?" 'Neustart erforderlich (reboot_required)' || continue
             selected_target=reboot-required
@@ -262,6 +345,22 @@ if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
 if (( $# == 0 )) || [[ $# == 1 && $1 == --interactive ]]; then
     interactive
     exit 0
+fi
+if [[ $1 == mount-check ]]; then
+    shift
+    set -- check mount-check "$@"
+fi
+if [[ $1 == check ]]; then
+    (( $# == 2 || $# == 3 )) || { usage >&2; exit 2; }
+    [[ $# == 2 || $3 == --apply ]] || { usage >&2; exit 2; }
+    check_job=$2
+    preview=$(check_plan "$check_job") || exit $?
+    if (( $# == 3 )); then
+        run_check "$check_job" "$preview"
+    else
+        jq . <<< "$preview"
+    fi
+    exit $?
 fi
 prepare_reset "$@"
 if [[ "$apply" == true ]]; then

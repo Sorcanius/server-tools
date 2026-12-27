@@ -4,7 +4,10 @@ umask 022
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 [[ $EUID == 0 ]] || { echo "mount-check: root required" >&2; exit 1; }
-source /opt/server-tools/lib/mqtt.sh
+source /opt/server-tools/lib/output.sh
+source /opt/server-tools/lib/monitoring-run.sh
+publish_mode=scheduled
+[[ "${SERVER_TOOLS_MANUAL_CHECK:-false}" != true ]] || publish_mode=manual
 
 FSTAB=/etc/fstab
 CHECK_TIMEOUT=5
@@ -95,6 +98,11 @@ else
             continue
         fi
         (( RC == 1 )) && echo "  FEHLER: nicht gemountet" || echo "  FEHLER: Mount hängt oder ist nicht erreichbar"
+        if [[ "$publish_mode" == manual ]]; then
+            FAILED+=("$MOUNTPOINT")
+            if (( RC > FINAL_RC )); then FINAL_RC=$RC; fi
+            continue
+        fi
         set +e
         repair_mount "$MOUNTPOINT" "$RC"
         set -e
@@ -142,5 +150,8 @@ repaired_json=$(printf '%s\n' "${REPAIRED[@]:-}" | jq -Rsc 'split("\n")|map(sele
 failed_json=$(printf '%s\n' "${FAILED[@]:-}" | jq -Rsc 'split("\n")|map(select(length>0))')
 details=$(jq -cn --argjson repaired "$repaired_json" --argjson failed "$failed_json" --argjson legacy_status "$FINAL_RC" --argjson checked "${#MOUNTPOINTS[@]}" --arg reason "$reason" '{repaired:$repaired,failed:$failed,legacy_status:$legacy_status,checked:$checked,reason:$reason}')
 
-mqtt_publish_event "$category" "mount-check" "$msg" "$FINAL_RC" "$details"
+if [[ "$publish_mode" == manual ]]; then
+    output_ready || { echo "mount-check: output unavailable" >&2; exit 1; }
+fi
+monitoring_publish "$publish_mode" "$category" "mount-check" "$msg" "$FINAL_RC" "$details"
 exit "$FINAL_RC"

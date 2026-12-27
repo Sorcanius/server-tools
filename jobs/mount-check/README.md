@@ -15,3 +15,13 @@ ungültige oder nicht lesbare fstab-Einträge gelten nicht als leer.
 Die bestehende Gruppenfreigabe und explizite lokale Deaktivierung bleiben
 wirksam. Änderungen an /etc/fstab invalidieren den Scheduler-Plan und die
 Startvalidierung.
+
+Der manuelle Prüflauf über `tools/system-failed/monitoring-reset.sh mount-check --apply`
+(Entscheidung 2026-12-27, Uhrzeit unbekannt) setzt über den Job-Runner
+`SERVER_TOOLS_MANUAL_CHECK=true`. Der reguläre fachliche Check wird auch
+bei deaktiviertem periodischem Job ausgeführt. Er prüft dieselbe Auswahl
+aus fstab, führt aber **keine Reparatur** aus: ein nicht erreichbarer oder
+nicht gemounteter Zielpfad wird direkt als Fehler gemeldet. Bei nachweislich
+leerer Auswahl wird die echte Meldung `info / no_mountpoints` übertragen.
+Die fachliche Meldung muss bestätigt sein, bevor ein erfolgreicher Jobabschluss
+gemeldet werden kann; Zeitplan und Konfiguration bleiben unverändert.

@@ -19,13 +19,25 @@ run_id="${9:-}"
 run_telemetry="${10:-false}"
 expected_duration="${11:-null}"
 launch_proof="${12:-}"
+manual_check="${13:-false}"
+manual_failed_units="${14:-true}"
 
 [[ "$job_id" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "invalid job id" >&2; exit 2; }
 [[ "$timeout_seconds" =~ ^(0|[1-9][0-9]{0,6})$ ]] || { echo "invalid timeout" >&2; exit 2; }
 if [[ "$nominal_interval_seconds" != null ]]; then
     [[ "$nominal_interval_seconds" =~ ^[1-9][0-9]{0,4}$ ]] && (( nominal_interval_seconds <= 86400 )) || { echo "invalid nominal interval" >&2; exit 2; }
 fi
+[[ "$manual_check" == true || "$manual_check" == false ]] || exit 2
+[[ "$manual_failed_units" == true || "$manual_failed_units" == false ]] || exit 2
+export SERVER_TOOLS_MANUAL_CHECK="$manual_check"
 export SERVER_TOOLS_FAILED_UNITS=true
+if [[ "$manual_check" == true ]]; then
+    # A real, immediate operator-requested check, not a scheduled dispatch.
+    [[ "$run_telemetry" == true && -n "$run_id" && -n "$nominal_slot" &&
+       -z "$launch_token" && -z "$launch_proof" && "$due_epoch" == 0 &&
+       "$nominal_interval_seconds" == null ]] || exit 2
+    export SERVER_TOOLS_FAILED_UNITS="$manual_failed_units"
+fi
 export SERVER_TOOLS_JOB_INTERVAL_SECONDS="$nominal_interval_seconds"
 unset SERVER_TOOLS_JOB_ID SERVER_TOOLS_RUN_ID SERVER_TOOLS_SCHEDULED_AT SERVER_TOOLS_RUN_TELEMETRY
 [[ "$run_telemetry" == true || "$run_telemetry" == false ]] || exit 2
@@ -92,18 +104,20 @@ publish_run() {
         '{run_status:$status,started_at:(if $started=="" then null else $started end),
           finished_at:(if $finished=="" then null else $finished end),duration_s:$elapsed,
           timeout_s:$timeout,expected_duration_s:$expected,
-          reason:(if $reason=="" then null else $reason end)}') || return 0
-    timeout --signal=TERM --kill-after=2s 5s /usr/bin/bash -c '
+          reason:(if $reason=="" then null else $reason end)}') || { [[ "$manual_check" == false ]]; return; }
+    if ! timeout --signal=TERM --kill-after=2s 5s /usr/bin/bash -c '
         source /opt/server-tools/lib/output.sh
         if output_ready; then
             payload=$(output_build_event "$1" job-run "$2" "$3" "$4") || exit 1
             output_publish_prepared "$payload"
         else
             rc=$?
-            [[ "$rc" == 2 ]]
+            [[ "$rc" == 2 && "$SERVER_TOOLS_MANUAL_CHECK" != true ]]
         fi
-    ' _ "$category" "$status" "$rc" "$details" >> "$logfile" 2>&1 ||
+    ' _ "$category" "$status" "$rc" "$details" >> "$logfile" 2>&1; then
         echo "server-tools job-runner: lifecycle publish failed or timed out" >> "$logfile"
+        [[ "$manual_check" == false ]] || return 1
+    fi
 }
 # Recheck effective enablement and execution settings after waiting and sync.
 if [[ -n "$launch_token" ]]; then
@@ -126,7 +140,8 @@ fi
 exec 9>"$lockfile"
 if ! flock -n 9; then
     printf '%s job=%s status=skipped reason=already-running\n' "$(date --iso-8601=seconds)" "$job_id" >> "$logfile"
-    publish_run skipped 0 "" "$(date -u --iso-8601=seconds)" null already-running
+    publish_run skipped 0 "" "$(date -u --iso-8601=seconds)" null already-running || true
+    [[ "$manual_check" == false ]] || exit 75
     exit 0
 fi
 
@@ -143,7 +158,7 @@ run_command() {
     if [[ "$run_user" == root ]]; then
         /usr/bin/bash "$script"
     else
-        /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$nominal_interval_seconds" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=$run_telemetry" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" /usr/bin/bash "$script"
+        /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$nominal_interval_seconds" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=$run_telemetry" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" "SERVER_TOOLS_MANUAL_CHECK=$SERVER_TOOLS_MANUAL_CHECK" /usr/bin/bash "$script"
     fi
 }
 
@@ -156,7 +171,7 @@ if (( timeout_seconds > 0 )); then
         if [[ "$run_user" == root ]]; then
             exec /usr/bin/bash "$script"
         else
-            exec /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$interval_s" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=${SERVER_TOOLS_RUN_TELEMETRY:-false}" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" /usr/bin/bash "$script"
+            exec /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$interval_s" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=${SERVER_TOOLS_RUN_TELEMETRY:-false}" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" "SERVER_TOOLS_MANUAL_CHECK=$SERVER_TOOLS_MANUAL_CHECK" /usr/bin/bash "$script"
         fi
     ' _ "$script" "$run_user" "$nominal_interval_seconds" >> "$logfile" 2>&1
     rc=$?
@@ -181,5 +196,9 @@ elif (( timeout_seconds > 0 && (rc == 124 || (rc == 137 && duration >= timeout_s
     status=timeout
     reason=timeout-exit-code
 fi
-publish_run "$status" "$rc" "$started_at" "$(date -u -d "@$end_epoch" --iso-8601=seconds)" "$duration" "$reason"
+if ! publish_run "$status" "$rc" "$started_at" "$(date -u -d "@$end_epoch" --iso-8601=seconds)" "$duration" "$reason"; then
+    # Keep a real job failure code; otherwise make an unconfirmed manual
+    # completion distinguishable from a successful acknowledged check.
+    (( rc != 0 )) || rc=1
+fi
 exit "$rc"

@@ -127,13 +127,22 @@ from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
 start = source.index("publish_reset() (")
-end = source.index("\n# Return one indexed value.", start)
+end = source.index("\n# Only checks with", start)
 stub = """publish_reset() (
     jq -cn --arg target "$1" --arg service "$2" --arg message "$3" --argjson details "$4" '
         {target:$target,service:$service,message:$message,details:$details}' >> "$RESET_TEST_CAPTURE"
 )
 """
-Path(sys.argv[2]).write_text(source[:start] + stub + source[end:])
+source = source[:start] + stub + source[end:]
+# Use the real check plan / run_check functions, but only with private fixture
+# paths and an offline runner capture. Do not execute installed software.
+root = Path(sys.argv[2]).parent
+source = source.replace("(( EUID == 0 ))", "true")
+source = source.replace("/run/server-tools/locks", str(root / "locks"))
+source = source.replace("/var/lib/server-tools/bootstrap/checkout-incomplete", str(root / "checkout-incomplete"))
+source = source.replace("/opt/server-tools/scheduler/configuration.py", str(root / "configuration.py"))
+source = source.replace("/opt/server-tools/scheduler/run-job.sh", str(root / "run-job.sh"))
+Path(sys.argv[2]).write_text(source)
 PY
 cat > "$fixture/reset-targets.py" <<'PY'
 import json
@@ -146,14 +155,30 @@ rows = {
 }
 print(json.dumps(rows[sys.argv[1]]))
 PY
+mkdir -p "$fixture/locks"
+touch "$fixture/locks/repository.lock"
+export RESET_CHECK_CAPTURE="$fixture/check-capture"
+cat > "$fixture/configuration.py" <<'PYPLAN'
+import json
+jobs = "monitoring-cpu monitoring-memory monitoring-filesystem monitoring-io monitoring-proxmox monitoring-proxmox-storage mount-check monitoring-services monitoring-paths monitoring-smart monitoring-system monitoring-raid monitoring-inventory heartbeat".split()
+values = {job + "." + key: value for job in jobs
+          for key, value in (("user", "root" if job == "mount-check" or job.startswith("monitoring-proxmox") else "server-tools"), ("timeout", "600" if job == "mount-check" else "15"))}
+values["monitoring-system.failed_units"] = "false"
+print(json.dumps({"jobs":values,"activation_reasons":{job:"no_targets" if job=="mount-check" else "enabled" for job in jobs},"launch_tokens":{job:"token" for job in jobs if job!="mount-check"}}))
+PYPLAN
+cat > "$fixture/run-job.sh" <<'SHRUN'
+#!/usr/bin/env bash
+jq -cn --args '$ARGS.positional' -- "$@" >> "$RESET_CHECK_CAPTURE"
+exit "${RESET_CHECK_EXIT:-0}"
+SHRUN
 menu="$fixture/monitoring-reset.sh"
 # Empty input, back, unknown input, unsupported components, rejection and EOF
 # at confirmation must never invoke the capture sink.
-for input in '' $'0\n' $'4\n0\n0\n' $'1\n2\n3\n7\n9\n11\n12\n13\n0\n' \
+for input in '' $'0\n' $'4\n0\n0\n' $'1\nn\n2\nn\n3\nn\n7\nn\n9\nn\n11\nn\n12\nn\n13\n0\n0\n' \
         $'4\n1\nn\n0\n' $'5\n1\n\n0\n' $'8\n1\n' \
         $'4\n2\n/dev/../invalid\n0\n' $'bad\n999999999999999999999\n0\n'; do
     printf '%s' "$input" | bash "$menu" --interactive >/dev/null 2>&1
-    [[ ! -e "$RESET_TEST_CAPTURE" ]]
+    [[ ! -e "$RESET_TEST_CAPTURE" && ! -e "$RESET_CHECK_CAPTURE" ]]
 done
 # Each approved selection sends exactly its displayed target, using the
 # configured option or a manually chosen option for an absent object.
@@ -174,3 +199,34 @@ jq -es 'length == 2 and .[0].details.services[0].expected == "active"
     and .[1].details.paths[0].path == "/old mount"
     and .[1].details.paths[0].configured_severity == "error"' "$RESET_TEST_CAPTURE" >/dev/null
 echo 'Guided reset menu, target discovery, cancellation and captured publication tests passed (offline).'
+
+# Every previously unavailable component invokes the same real runner, and
+# selecting a job does not require that the scheduler has enabled it.
+printf '1\nj\n2\nj\n3\nj\n7\nj\n9\nj\n11\nj\n12\nj\n13\n11\nj\n0\n' | bash "$menu" >/dev/null
+jq -es '
+  map(.[0]) == ["monitoring-cpu","monitoring-memory","monitoring-filesystem","mount-check",
+               "monitoring-io","monitoring-proxmox","monitoring-proxmox-storage","monitoring-system"]
+  and all(.[]; length==14 and .[1]==("/opt/server-tools/jobs/"+.[0]+"/run.sh")
+      and .[4:7]==["null","0",""] and (.[7]|test("^[0-9]+$"))
+      and (.[8]|test("^[0-9a-f-]{36}$")) and .[9:13]==["true","null","","true"])
+  and .[3][2:4]==["root","600"] and .[7][13]=="false"
+' "$RESET_CHECK_CAPTURE" >/dev/null
+rm -f -- "$RESET_CHECK_CAPTURE"
+bash "$menu" mount-check | jq -e '.action=="run_check" and .enabled==false and .activation_reason=="no_targets" and .repairs_allowed==false' >/dev/null
+[[ ! -e "$RESET_CHECK_CAPTURE" ]]
+bash "$menu" mount-check --apply >/dev/null
+jq -e '.[0]=="mount-check" and .[12]=="true"' "$RESET_CHECK_CAPTURE" >/dev/null
+rm -f -- "$RESET_CHECK_CAPTURE"
+if bash "$menu" check debian-update --apply >/dev/null 2>&1 ||
+   bash "$menu" check project-zomboid-update --apply >/dev/null 2>&1 ||
+   bash "$menu" check /bin/sh --apply >/dev/null 2>&1; then
+    echo "Unsafe non-diagnostic job allowed" >&2
+    exit 1
+fi
+[[ ! -e "$RESET_CHECK_CAPTURE" ]]
+set +e
+RESET_CHECK_EXIT=75 bash "$menu" check monitoring-cpu --apply >/dev/null 2>&1
+rc=$?
+set -e
+[[ "$rc" == 75 ]]
+echo 'Real check menu and one-shot runner contract passed (offline).'

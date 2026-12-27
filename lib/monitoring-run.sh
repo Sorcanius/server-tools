@@ -3,6 +3,7 @@
 monitoring_run() {
     local name=$1 mode=${2:-scheduled} repo=/opt/server-tools rc details thresholds category
     local service="monitoring-$name"
+    [[ "${SERVER_TOOLS_MANUAL_CHECK:-false}" != true ]] || mode=manual
     source "$repo/lib/output.sh"
     if output_ready; then
         :
