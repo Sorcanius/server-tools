@@ -133,6 +133,18 @@ path_users='{"/srv/example/.marker":"appuser"}'
 Only already configured paths may have an identity override. Values must be
 explicit non-root account names (ASCII letters, digits, underscores, dots or
 hyphens, beginning with a letter or underscore, at most 64 characters).
+Since the decision of 2026-12-27 (time not recorded), numeric user IDs can
+also be specified as strings with a leading `#`, followed by a canonical
+decimal UID from 1 to 4294967294 (no leading zeros). UID 0, bare numeric IDs
+and explicit group IDs are not allowed. The numeric value is passed directly
+to `sudo -n -u`; no local user account is created or required by Server-Tools.
+For example:
+
+```ini
+paths='{"/srv/example/.marker":"error","/mnt/other":"warning"}'
+path_users='{"/srv/example/.marker":"appuser","/mnt/other":"#12345"}'
+```
+
 All other paths use the usual job identity. The job neither changes ownership
 or permissions of a monitored path nor installs software or grants privileges.
 
@@ -142,6 +154,28 @@ The operator must install sudo if necessary and add an exact local rule using
 ```sudoers
 server-tools ALL=(appuser) NOPASSWD: NOSETENV: /opt/server-tools/lib/monitoring-path-probe.py --unprivileged /srv/example/.marker
 ```
+
+For a numeric UID, the corresponding exact sudoers grant is:
+
+```sudoers
+server-tools ALL=(#12345) NOPASSWD: NOSETENV: /opt/server-tools/lib/monitoring-path-probe.py --unprivileged /mnt/other
+```
+
+If that UID has no local account, sudo version 1.8.30 or later requires
+`runas_allow_unknown_id` (disabled by default). Enable it only for the job
+account if necessary, with narrowly scoped grants such as the one above;
+review any other grants for that account first, especially unrestricted
+runas lists:
+
+```sudoers
+Defaults:server-tools runas_allow_unknown_id
+```
+
+This setting is a local operator decision and is never installed automatically.
+A numeric UID does not set a matching GID; for an unknown account, sudo may
+retain the invoking account's group identity instead of selecting the target
+UID's group. This option is intended for paths accessible with the selected
+UID; it does not emulate a full container user/group identity.
 
 Use one exact command per approved path and identity; do not grant unrestricted
 sudo, shell/Python access, or wildcard command arguments. Escape sudoers special
@@ -153,6 +187,9 @@ not the versioned checkout. Check the rule (after `visudo -c`) without publishin
 
 ```bash
 runuser -u server-tools -- /usr/bin/sudo -n -u appuser -- /opt/server-tools/lib/monitoring-path-probe.py --unprivileged /srv/example/.marker
+echo "$?"
+# Numeric UID example:
+runuser -u server-tools -- /usr/bin/sudo -n -u '#12345' -- /opt/server-tools/lib/monitoring-path-probe.py --unprivileged /mnt/other
 echo "$?"
 ```
 

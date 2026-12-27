@@ -364,8 +364,19 @@ class Collect(unittest.TestCase):
         expected = {"/x": "error", "/y": "warning"}
         self.assertEqual(c.configured_path_users('{"/x":"appuser"}', expected),
                          {"/x": "appuser"})
+        local = """path_users='{"/x":"#12345","/y":"appuser"}'"""
+        effective = c.cfg.effective(c.DEFAULTS.read_text(), local)
+        self.assertEqual(c.configured_path_users(effective["path_users"], expected),
+                         {"/x": "#12345", "/y": "appuser"})
+        for uid in ("#1", "#4294967294"):
+            self.assertEqual(c.configured_path_users(c.json.dumps({"/x": uid}), expected),
+                             {"/x": uid})
         for value in ('null', '[]', '{"/z":"appuser"}', '{"/x":"root"}',
-                      '{"/x":"#0"}', '{"/x":"0"}', '{"/x":"-u"}',
+                      '{"/x":"#0"}', '{"/x":"#0000"}', '{"/x":"#01"}',
+                      '{"/x":"#-1"}', '{"/x":"#+1"}', '{"/x":"#4294967295"}',
+                      '{"/x":"#4294967296"}', '{"/x":"#12345678901234567890"}',
+                      '{"/x":"#１２３"}', '{"/x":"#123:#123"}', '{"/x":"#123 "}',
+                      '{"/x":"12345"}', '{"/x":12345}', '{"/x":"0"}', '{"/x":"-u"}',
                       '{"/x":"user name"}', '{"/x":null}', '{"/x":["appuser"]}',
                       '{"/x":"one","/x":"two"}', '{"/x":""}'):
             with self.subTest(value=value), self.assertRaises(c.ConfigurationError):
@@ -397,6 +408,23 @@ class Collect(unittest.TestCase):
                 self.assertEqual(problems, [] if expected == "ok" else [
                     dict(metric="path_exists", target=target, severity="error", value=expected)])
                 self.assertEqual(status, "ok" if expected in ("ok", "missing") else "partial")
+
+    def test_delegated_numeric_uid_path_probe(self):
+        target = "/configured marker"
+        settings = {"paths": c.json.dumps({target: "error"}),
+                    "path_users": c.json.dumps({target: "#12345"})}
+        delegated = ["/usr/bin/sudo", "-n", "-u", "#12345", "--",
+                     str(c.PATH_PROBE), "--unprivileged", target]
+        for outcome, expected, exists in ((0, "ok", True), (1, "inaccessible", None)):
+            with self.subTest(outcome=outcome), patch.object(c, "cmd", return_value=
+                    subprocess.CompletedProcess(delegated, outcome)) as command:
+                data, problems, status = c.paths("system", settings, {})
+                command.assert_called_once_with(delegated, 2)
+                self.assertEqual(data["paths"], [
+                    dict(path=target, configured_severity="error", status=expected, exists=exists)])
+                self.assertEqual(problems, [] if outcome == 0 else [
+                    dict(metric="path_exists", target=target, severity="error", value=expected)])
+                self.assertEqual(status, "ok" if outcome == 0 else "partial")
 
     def test_path_probe_argument_and_uid_guard(self):
         probe_spec = importlib.util.spec_from_file_location("path_probe", c.PATH_PROBE)

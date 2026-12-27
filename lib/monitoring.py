@@ -91,7 +91,11 @@ def configured_path_users(value, paths):
     users = json.loads(value, object_pairs_hook=unique_pairs)
     if not isinstance(users, dict) or any(
         path not in paths or not isinstance(user, str) or user == "root"
-        or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", user)
+        or not (
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", user)
+            or (re.fullmatch(r"#[1-9][0-9]{0,9}", user)
+                and int(user[1:]) <= 4294967294)
+        )
         for path, user in users.items()
     ):
         raise ValueError("Invalid path_users")
