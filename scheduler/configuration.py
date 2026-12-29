@@ -289,7 +289,7 @@ def effective_delay_plans(jobs, local_overrides, settings, identity=None):
     return plans
 
 
-def launch_tokens(text, groups, jobs, plans):
+def launch_tokens(text, groups, jobs, plans, profile):
     """Fingerprint only effective execution settings, not local comments."""
     result = {}
     for job, group, _, _, _, _, script, _, _, _ in job_definitions(text):
@@ -299,6 +299,10 @@ def launch_tokens(text, groups, jobs, plans):
             continue
         execution = {k: v for k, v in jobs.items() if k.startswith(job + '.')}
         record = [job, group, script, execution, plans[job]]
+        if job == 'monitoring-io':
+            # Profile changes can change the accounting source/layer even
+            # when all other job execution settings are identical.
+            record.append(profile)
         result[job] = sha256(json.dumps(record, sort_keys=True).encode('utf-8')).hexdigest()
     return result
 
@@ -496,7 +500,7 @@ def resolve_plan(inputs, settings):
             if result[1][job + '.run_telemetry'].lower() not in ('true','1','yes','on','enabled'):
                 raise cfg.ConfigError('CONFIG_INVALID_VALUE', LOCAL / 'jobs.local.conf', key=key)
     plans = effective_delay_plans(result[1], local_overrides, settings, identity)
-    tokens = launch_tokens(jobs_text, result[0], result[1], plans)
+    tokens = launch_tokens(jobs_text, result[0], result[1], plans, profile)
     for job, reason in activation_reasons.items():
         if reason in ('enabled', 'configuration_unknown') and job not in tokens:
             activation_reasons[job] = 'schedule_unavailable'
@@ -606,10 +610,10 @@ def main():
         else:
             plan = read_plan(cached=args.action != 'read')
             if args.action == 'check-job':
-                # Same token and failed-units value as the previous jq projection.
+                # Include the validated monitoring profile in the start projection.
                 token = plan['launch_tokens'].get(args.job, '')
                 failed_units = plan['jobs'].get('monitoring-system.failed_units', 'null')
-                print(f'{token}|{failed_units}')
+                print(f"{token}|{failed_units}|{plan['monitoring_profile']}")
             else:
                 print(json.dumps(plan))
     except cfg.ConfigError as exc:

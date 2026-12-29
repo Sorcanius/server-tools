@@ -21,6 +21,7 @@ expected_duration="${11:-null}"
 launch_proof="${12:-}"
 manual_check="${13:-false}"
 manual_failed_units="${14:-true}"
+manual_monitoring_profile="${15:-unknown}"
 
 [[ "$job_id" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "invalid job id" >&2; exit 2; }
 [[ "$timeout_seconds" =~ ^(0|[1-9][0-9]{0,6})$ ]] || { echo "invalid timeout" >&2; exit 2; }
@@ -31,12 +32,18 @@ fi
 [[ "$manual_failed_units" == true || "$manual_failed_units" == false ]] || exit 2
 export SERVER_TOOLS_MANUAL_CHECK="$manual_check"
 export SERVER_TOOLS_FAILED_UNITS=true
+export SERVER_TOOLS_MONITORING_PROFILE=unknown
 if [[ "$manual_check" == true ]]; then
     # A real, immediate operator-requested check, not a scheduled dispatch.
     [[ "$run_telemetry" == true && -n "$run_id" && -n "$nominal_slot" &&
        -z "$launch_token" && -z "$launch_proof" && "$due_epoch" == 0 &&
        "$nominal_interval_seconds" == null ]] || exit 2
     export SERVER_TOOLS_FAILED_UNITS="$manual_failed_units"
+    case "$manual_monitoring_profile" in
+        enabled|lxc|proxmox) export SERVER_TOOLS_MONITORING_PROFILE="$manual_monitoring_profile" ;;
+        unknown|disabled) ;; # Operator-requested check, even with group disabled.
+        *) exit 2 ;;
+    esac
 fi
 export SERVER_TOOLS_JOB_INTERVAL_SECONDS="$nominal_interval_seconds"
 unset SERVER_TOOLS_JOB_ID SERVER_TOOLS_RUN_ID SERVER_TOOLS_SCHEDULED_AT SERVER_TOOLS_RUN_TELEMETRY
@@ -129,13 +136,18 @@ if [[ -n "$launch_token" ]]; then
         # Compatibility for older/manual runner invocations without a proof.
         current=$(/usr/bin/python3 -I -B -S /opt/server-tools/scheduler/configuration.py check-job "$job_id") || exit 2
     fi
-    IFS='|' read -r current_token failed_units <<< "$current" || exit 2
+    IFS='|' read -r current_token failed_units monitoring_profile <<< "$current" || exit 2
     if [[ "$current_token" != "$launch_token" ]]; then
         printf '%s job=%s status=skipped reason=configuration-changed\n' "$(date --iso-8601=seconds)" "$job_id" >> "$logfile"
         publish_run skipped 0 "" "$(date -u --iso-8601=seconds)" null configuration-changed
         exit 0
     fi
+    case "$monitoring_profile" in
+        disabled|enabled|lxc|proxmox) ;;
+        *) echo "server-tools job-runner: invalid monitoring profile" >&2; exit 2 ;;
+    esac
     export SERVER_TOOLS_FAILED_UNITS="$failed_units"
+    export SERVER_TOOLS_MONITORING_PROFILE="$monitoring_profile"
 fi
 exec 9>"$lockfile"
 if ! flock -n 9; then
@@ -158,7 +170,7 @@ run_command() {
     if [[ "$run_user" == root ]]; then
         /usr/bin/bash "$script"
     else
-        /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$nominal_interval_seconds" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=$run_telemetry" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" "SERVER_TOOLS_MANUAL_CHECK=$SERVER_TOOLS_MANUAL_CHECK" /usr/bin/bash "$script"
+        /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$nominal_interval_seconds" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=$run_telemetry" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" "SERVER_TOOLS_MONITORING_PROFILE=$SERVER_TOOLS_MONITORING_PROFILE" "SERVER_TOOLS_MANUAL_CHECK=$SERVER_TOOLS_MANUAL_CHECK" /usr/bin/bash "$script"
     fi
 }
 
@@ -171,7 +183,7 @@ if (( timeout_seconds > 0 )); then
         if [[ "$run_user" == root ]]; then
             exec /usr/bin/bash "$script"
         else
-            exec /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$interval_s" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=${SERVER_TOOLS_RUN_TELEMETRY:-false}" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" "SERVER_TOOLS_MANUAL_CHECK=$SERVER_TOOLS_MANUAL_CHECK" /usr/bin/bash "$script"
+            exec /usr/sbin/runuser -u "$run_user" -- /usr/bin/env "SERVER_TOOLS_JOB_INTERVAL_SECONDS=$interval_s" "SERVER_TOOLS_JOB_ID=${SERVER_TOOLS_JOB_ID:-}" "SERVER_TOOLS_RUN_ID=${SERVER_TOOLS_RUN_ID:-}" "SERVER_TOOLS_SCHEDULED_AT=${SERVER_TOOLS_SCHEDULED_AT:-}" "SERVER_TOOLS_RUN_TELEMETRY=${SERVER_TOOLS_RUN_TELEMETRY:-false}" "SERVER_TOOLS_FAILED_UNITS=$SERVER_TOOLS_FAILED_UNITS" "SERVER_TOOLS_MONITORING_PROFILE=$SERVER_TOOLS_MONITORING_PROFILE" "SERVER_TOOLS_MANUAL_CHECK=$SERVER_TOOLS_MANUAL_CHECK" /usr/bin/bash "$script"
         fi
     ' _ "$script" "$run_user" "$nominal_interval_seconds" >> "$logfile" 2>&1
     rc=$?

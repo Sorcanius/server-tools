@@ -164,7 +164,7 @@ jobs = "monitoring-cpu monitoring-memory monitoring-filesystem monitoring-io mon
 values = {job + "." + key: value for job in jobs
           for key, value in (("user", "root" if job == "mount-check" or job.startswith("monitoring-proxmox") else "server-tools"), ("timeout", "600" if job == "mount-check" else "15"))}
 values["monitoring-system.failed_units"] = "false"
-print(json.dumps({"jobs":values,"activation_reasons":{job:"no_targets" if job=="mount-check" else "enabled" for job in jobs},"launch_tokens":{job:"token" for job in jobs if job!="mount-check"}}))
+print(json.dumps({"jobs":values,"monitoring_profile":"lxc","activation_reasons":{job:"no_targets" if job=="mount-check" else "enabled" for job in jobs},"launch_tokens":{job:"token" for job in jobs if job!="mount-check"}}))
 PYPLAN
 cat > "$fixture/run-job.sh" <<'SHRUN'
 #!/usr/bin/env bash
@@ -206,7 +206,7 @@ printf '1\nj\n2\nj\n3\nj\n7\nj\n9\nj\n11\nj\n12\nj\n13\n11\nj\n0\n' | bash "$men
 jq -es '
   map(.[0]) == ["monitoring-cpu","monitoring-memory","monitoring-filesystem","mount-check",
                "monitoring-io","monitoring-proxmox","monitoring-proxmox-storage","monitoring-system"]
-  and all(.[]; length==14 and .[1]==("/opt/server-tools/jobs/"+.[0]+"/run.sh")
+  and all(.[]; length==15 and .[14]=="lxc" and .[1]==("/opt/server-tools/jobs/"+.[0]+"/run.sh")
       and .[4:7]==["null","0",""] and (.[7]|test("^[0-9]+$"))
       and (.[8]|test("^[0-9a-f-]{36}$")) and .[9:13]==["true","null","","true"])
   and .[3][2:4]==["root","600"] and .[7][13]=="false"

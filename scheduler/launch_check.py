@@ -13,7 +13,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAX_BYTES = 1024 * 1024
 MAX_AGE = 3600
-VERSION = 'v1'
+VERSION = 'v2'
+PROFILES = frozenset(('disabled', 'enabled', 'lxc', 'proxmox'))
 HEX = frozenset('0123456789abcdef')
 BOOL_VALUES = frozenset(('true', 'false', '1', '0', 'yes', 'no',
                          'on', 'off', 'enabled', 'disabled', 'null'))
@@ -101,39 +102,40 @@ def is_digest(value):
     return len(value) == 64 and all(char in HEX for char in value)
 
 
-def digest(job, token, failed_units, checked, code, config):
+def digest(job, token, failed_units, profile, checked, code, config):
     # All fields are fixed paths, metadata integers, validated job settings,
     # and a nominal timestamp. A tuple encoding is unambiguous in both
     # processes on the same host, and no secret/config content is exposed.
-    return sha256(repr((VERSION, job, token, failed_units, checked,
+    return sha256(repr((VERSION, job, token, failed_units, profile, checked,
                         code, config)).encode('utf-8')).hexdigest()
 
 
-def make_proof(job, token, failed_units, checked, code, config):
-    if not is_digest(token) or failed_units.lower() not in BOOL_VALUES:
+def make_proof(job, token, failed_units, profile, checked, code, config):
+    if (not is_digest(token) or failed_units.lower() not in BOOL_VALUES
+            or profile not in PROFILES):
         raise ValueError('Invalid launch proof input')
-    value = digest(job, token, failed_units, checked, code, config)
-    return f'{VERSION}:{checked}:{failed_units}:{value}'
+    value = digest(job, token, failed_units, profile, checked, code, config)
+    return f'{VERSION}:{checked}:{failed_units}:{profile}:{value}'
 
 
 def matching_value(job, token, proof, now, code, config):
-    """Return exact failed-units value on match; None means revalidate."""
+    """Return exact failed-units value and profile; None means revalidate."""
     if len(proof) > 160 or not is_digest(token):
         return None
     fields = proof.split(':')
-    if len(fields) != 4:
+    if len(fields) != 5:
         return None
-    version, when, failed_units, value = fields
+    version, when, failed_units, profile, value = fields
     if (version != VERSION or not when.isascii() or not when.isdecimal()
             or len(when) > 12 or not is_digest(value)
-            or failed_units.lower() not in BOOL_VALUES):
+            or failed_units.lower() not in BOOL_VALUES or profile not in PROFILES):
         return None
     checked = int(when)
     if not 0 <= now - checked < MAX_AGE:
         return None
-    if value != digest(job, token, failed_units, checked, code, config):
+    if value != digest(job, token, failed_units, profile, checked, code, config):
         return None
-    return failed_units
+    return failed_units, profile
 
 
 def full_check(job, original_stamps):
@@ -149,7 +151,8 @@ def full_check(job, original_stamps):
         if stamps() != original_stamps:
             raise OSError('Scheduler configuration changed during read')
         return (plan['launch_tokens'].get(job, ''),
-                plan['jobs'].get('monitoring-system.failed_units', 'null'))
+                plan['jobs'].get('monitoring-system.failed_units', 'null'),
+                plan['monitoring_profile'])
     except sc.cfg.ConfigError as exc:
         # No raw input or credentials in the fallback error.
         raise ValueError(exc.code) from None
@@ -159,7 +162,7 @@ def verify(job, token, proof):
     code, config = stamps()
     value = matching_value(job, token, proof, int(time.time()), code, config)
     if value is not None and stamps() == (code, config):
-        return token, value
+        return token, *value
     # Missing/changed/expired proofs cannot authorize anything. Re-read all
     # inputs using the existing secure parser and check for concurrent edits.
     return full_check(job, stamps())
@@ -172,8 +175,10 @@ def main():
         job, token, proof = sys.argv[1:]
         if not is_digest(token):
             return 2
-        current, failed_units = verify(job, token, proof)
-        print(f'{current}|{failed_units}')
+        current, failed_units, profile = verify(job, token, proof)
+        if profile not in PROFILES:
+            return 2
+        print(f'{current}|{failed_units}|{profile}')
         return 0
     except (OSError, ValueError, KeyError, TypeError):
         print('server-tools job-runner: scheduler start validation unavailable', file=sys.stderr)

@@ -156,6 +156,7 @@ check_plan() {
           then {action:"run_check",job_id:$job,script:("/opt/server-tools/jobs/"+$job+"/run.sh"),
                 user:$user,timeout_s:($timeout|tonumber),enabled:(.launch_tokens|has($job)),
                 activation_reason:$reason,run_telemetry:true,repairs_allowed:false,
+                monitoring_profile:.monitoring_profile,
                 failed_units:(if $job=="monitoring-system" then
                     (.jobs[$job+".failed_units"]|ascii_downcase|IN("true","yes","on","enabled","1"))
                     else true end)}
@@ -164,7 +165,7 @@ check_plan() {
 }
 
 run_check() (
-    local job=$1 preview=$2 current user timeout failed_units run_id slot rc runtime=/run/server-tools/locks
+    local job=$1 preview=$2 current user timeout failed_units monitoring_profile run_id slot rc runtime=/run/server-tools/locks
     (( EUID == 0 )) || die 'Root required for --apply'
     [[ -d "$runtime" && ! -L "$runtime" && -f "$runtime/repository.lock" && ! -L "$runtime/repository.lock" ]] || die 'server-tools runtime unavailable'
     exec 8<>"$runtime/repository.lock" || die 'Unable to open repository lock'
@@ -175,12 +176,13 @@ run_check() (
     user=$(jq -er '.user' <<< "$current") || die 'Check user unavailable'
     timeout=$(jq -er '.timeout_s' <<< "$current") || die 'Check timeout unavailable'
     failed_units=$(jq -r '.failed_units' <<< "$current") || die 'Check settings unavailable'
+    monitoring_profile=$(jq -er '.monitoring_profile | select(IN("disabled","enabled","lxc","proxmox"))' <<< "$current") || die 'Check profile unavailable'
     slot=$(date +%s) || die 'Unable to read current time'
     IFS= read -r run_id < /proc/sys/kernel/random/uuid || die 'Unable to create run ID'
     # Existing runner locks, timeout, real run ID and lifecycle reporting.
     # No scheduler token or cron interval: intentional immediate manual run.
     if /usr/bin/bash /opt/server-tools/scheduler/run-job.sh "$job" \
-        "/opt/server-tools/jobs/$job/run.sh" "$user" "$timeout" null 0 "" "$slot" "$run_id" true null "" true "$failed_units"; then
+        "/opt/server-tools/jobs/$job/run.sh" "$user" "$timeout" null 0 "" "$slot" "$run_id" true null "" true "$failed_units" "$monitoring_profile"; then
         printf 'Prüflauf %s abgeschlossen; Fach- und Abschlussmeldung bestätigt. Fachlichen Zustand im Monitoring prüfen.\n' "$job"
     else
         rc=$?

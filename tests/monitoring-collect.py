@@ -178,6 +178,8 @@ class Collect(unittest.TestCase):
         (proc / "diskstats").write_text(diskstats)
         for name in ("sda", "rbd0", "rbd1", "loop0"):
             (sys_block / name).mkdir(parents=True)
+        (sys_block / "sda/dev").write_text("8:0\n")
+        (sys_block / "sda/diskseq").write_text("34\n")
         path = sys_block / "rbd0"
         (path / "dev").write_text("252:0\n")
         (path / "diskseq").write_text("901\n")
@@ -196,9 +198,20 @@ class Collect(unittest.TestCase):
             proc, sys_block, path, diskstats = self.rbd_fixture(Path(tmp))
             rows = c.collect_block_io(proc, sys_block)
             self.assertEqual(
-                [{k: v for k, v in row.items() if k != "rbd"} for row in rows],
+                [{k: v for k, v in row.items() if k not in ("rbd", "io_layer", "counter_generation")} for row in rows],
                 c.parse_disks(diskstats, {"sda", "rbd0", "rbd1"}))
             self.assertNotIn("rbd", rows[0])
+            self.assertEqual(rows[0]["io_layer"], "device_io")
+            self.assertEqual(rows[0]["counter_generation"], "diskseq:34")
+            self.assertEqual(rows[1]["counter_generation"], "diskseq:901")
+            self.assertIsNone(rows[2]["counter_generation"])
+            self.assertEqual(rows[1]["io_layer"], "proxmox_guest_io")
+            self.assertEqual(c.collect_block_io(proc, sys_block, "enabled")[1]["io_layer"], "device_io")
+            (path / "device/current_snap").write_text("backup\n")
+            self.assertEqual(c.collect_block_io(proc, sys_block, "proxmox")[1]["io_layer"], "snapshot_io")
+            (path / "device/current_snap").write_text("-\n")
+            self.assertEqual(c.system_io_layer("dm-0", "enabled", None), "logical_io")
+            self.assertEqual(c.system_io_layer("md0", "proxmox", None), "logical_io")
             self.assertEqual(rows[1]["rbd"], {
                 "cluster_fsid": "c141c6a5-3909-4176-9f31-d0fd75a2bf28",
                 "pool": "example", "pool_id": "7", "namespace": "",
@@ -238,6 +251,7 @@ class Collect(unittest.TestCase):
             with patch.object(Path, "read_text", read_with_remap):
                 row = c.collect_block_io(proc, sys_block)[1]
             self.assertEqual(row["rbd"], c.empty_rbd())
+            self.assertIsNone(row["counter_generation"])
             self.assertEqual(row["read_bytes"], 2048)
             self.assertEqual(c.collect_block_io(proc, sys_block)[1]["rbd"]["vmid_hint"], 456)
             (path / "dev").write_text("252:99\n")
@@ -259,11 +273,96 @@ class Collect(unittest.TestCase):
         with patch.object(c, "parse_net", return_value=[]), \
                 patch.object(Path, "read_text", return_value=""), \
                 patch.object(c, "cmd", return_value=subprocess.CompletedProcess([], 1)), \
-                patch.object(c, "collect_block_io") as collect:
+                patch.object(c, "collect_block_io") as collect, \
+                patch.object(c, "collect_cgroup_io", side_effect=PermissionError), \
+                patch.dict(c.os.environ, {"SERVER_TOOLS_MONITORING_PROFILE": "lxc"}):
             result, _, status = c.io("cgroup-v2-visible-root", {}, {})
         self.assertEqual(status, "ok")
         self.assertIsNone(result["block_io"])
         collect.assert_not_called()
+
+    def test_cgroup_io_same_counter_contract(self):
+        text = ("252:16 rbytes=1024 wbytes=4096 rios=2 wios=3 dbytes=5 dios=1\n"
+                "8:0 wios=0 rios=0 wbytes=0 rbytes=18446744073709551615\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "io.stat").write_text(text)
+            rows = c.collect_cgroup_io(root)
+            st = root.stat()
+            generation = f"cgroup:{st.st_dev}:{st.st_ino}"
+            self.assertEqual(rows[0], {
+                "name": "252:16", "major": 252, "minor": 16,
+                "read_bytes": 1024, "write_bytes": 4096,
+                "read_ops": 2, "write_ops": 3,
+                "read_ms": None, "write_ms": None, "in_flight": None,
+                "io_ms": None, "weighted_io_ms": None, "io_layer": "device_io",
+                "counter_generation": generation,
+            })
+            self.assertEqual(rows[1]["read_bytes"], 2**64 - 1)
+            self.assertEqual(rows[1]["write_ops"], 0)
+            self.assertEqual(rows[1]["counter_generation"], generation)
+            (root / "io.stat").write_text("")
+            self.assertEqual(c.collect_cgroup_io(root), [])
+            (root / "io.stat").unlink()
+            self.assertIsNone(c.optional(lambda: c.collect_cgroup_io(root)))
+
+    def test_cgroup_io_invalid_and_duplicate_rows(self):
+        valid = "8:0 rbytes=0 wbytes=0 rios=0 wios=0"
+        for text in (
+                valid + "\n" + valid,
+                "bad:0 rbytes=0 wbytes=0 rios=0 wios=0",
+                "8:0 rbytes=-1 wbytes=0 rios=0 wios=0",
+                "8:0 rbytes=18446744073709551616 wbytes=0 rios=0 wios=0",
+                "8:0 rbytes=1 wbytes=0 rios=0",
+                valid + " rbytes=1"):
+            with self.subTest(text=text):
+                self.assertIsNone(c.optional(lambda: c.parse_cgroup_io(text)))
+
+    def test_cgroup_io_root_replaced_during_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "old"
+            root.mkdir()
+            (root / "io.stat").write_text("8:0 rbytes=1 wbytes=2 rios=3 wios=4")
+            original_read = Path.read_text
+            def change(file, *args, **kwargs):
+                result = original_read(file, *args, **kwargs)
+                root.rename(root.parent / "previous")
+                root.mkdir()
+                return result
+            with patch.object(Path, "read_text", change):
+                self.assertIsNone(c.optional(lambda: c.collect_cgroup_io(root)))
+
+    def test_io_profile_guard_and_source(self):
+        cases = [
+            ("lxc", "cgroup-v2-visible-root", "cgroup"),
+            ("unknown", "cgroup-v2-visible-root", "cgroup"),
+            ("enabled", "system", "native"),
+            ("proxmox", "system", "native"),
+            ("unknown", "system", "native"),
+            ("lxc", "system", None),
+            ("enabled", "cgroup-v2-visible-root", None),
+            ("proxmox", "cgroup-v2-visible-root", None),
+            ("disabled", "system", None),
+            ("invalid", "system", None),
+        ]
+        for profile, scope, source in cases:
+            with self.subTest(profile=profile, scope=scope), \
+                    patch.dict(c.os.environ, {"SERVER_TOOLS_MONITORING_PROFILE": profile}), \
+                    patch.object(Path, "read_text", return_value=""), \
+                    patch.object(c, "cmd", return_value=subprocess.CompletedProcess([], 1)), \
+                    patch.object(c, "collect_block_io", return_value=["native"]) as native, \
+                    patch.object(c, "collect_cgroup_io", return_value=["cgroup"]) as cgroup:
+                data, _, status = c.io(scope, {}, {})
+                self.assertEqual(status, "ok")
+                self.assertEqual(data["block_io"], [source] if source else None)
+                if source == "native":
+                    native.assert_called_once_with(c.PROC, Path("/sys/block"), profile)
+                else:
+                    native.assert_not_called()
+                if source == "cgroup":
+                    cgroup.assert_called_once_with(c.CG)
+                else:
+                    cgroup.assert_not_called()
 
     def test_mount(self):
         self.assertEqual(list(c.mounts(r"1 0 8:1 / /foo\040bar rw - ext4 /dev/sda rw", {"ext4"})),

@@ -172,7 +172,7 @@ def launch(job, script, plan, slot, due, validated=None):
         args.append(launch_check.make_proof(
             job, plan['launch_tokens'][job],
             values.get('monitoring-system.failed_units', 'null'),
-            checked, code, config))
+            plan['monitoring_profile'], checked, code, config))
     # Separate transient unit; it retains the runner's shared repository lock,
     # per-job lock, start-time revalidation and independent timeout.
     return subprocess.run(args, check=False, timeout=15).returncode == 0

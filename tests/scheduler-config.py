@@ -41,12 +41,12 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(jobs['monitoring-smart.enabled'], 'true')
         self.assertEqual(jobs['monitoring-system.failed_units'], 'true')
         plans = {k[:-9]:{'source':'legacy'} for k in jobs if k.endswith('.schedule')}
-        tokens = sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans)
+        tokens = sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans, 'lxc')
         jobs['monitoring-system.failed_units'] = 'false'
-        changed = sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans)
+        changed = sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans, 'lxc')
         self.assertNotEqual(tokens['monitoring-system'], changed['monitoring-system'])
         groups, jobs, _ = sc.resolve_monitoring_profile({'monitoring':'disabled'}, defaults, override)
-        self.assertEqual(sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans), {})
+        self.assertEqual(sc.launch_tokens(text, {**sc.cfg.effective(g), **groups}, jobs, plans, 'disabled'), {})
 
     def test_read_resolves_and_validates_profiles(self):
         def read(profile, override='', smart='["/dev/sda"]', delay_override=None):
@@ -225,13 +225,13 @@ class SchedulerTests(unittest.TestCase):
         jobs = sc.cfg.effective(template)
         settings = {'automatic_delay_enabled':'false','asymptotic_time_limit':'7200','damping_multiplier':'3'}
         plans = sc.effective_delay_plans(jobs, {}, settings)
-        tokens = sc.launch_tokens(text, {'base':'enabled'}, jobs, plans)
+        tokens = sc.launch_tokens(text, {'base':'enabled'}, jobs, plans, 'disabled')
         self.assertIn('test', tokens)
-        self.assertEqual(sc.launch_tokens(text, {'base':'disabled'}, jobs, plans), {})
+        self.assertEqual(sc.launch_tokens(text, {'base':'disabled'}, jobs, plans, 'disabled'), {})
         changed = dict(jobs, **{'test.enabled':'false'})
-        self.assertEqual(sc.launch_tokens(text, {'base':'enabled'}, changed, plans), {})
+        self.assertEqual(sc.launch_tokens(text, {'base':'enabled'}, changed, plans, 'disabled'), {})
         changed = dict(jobs, **{'test.timeout':'120'})
-        self.assertNotEqual(sc.launch_tokens(text, {'base':'enabled'}, changed, plans), tokens)
+        self.assertNotEqual(sc.launch_tokens(text, {'base':'enabled'}, changed, plans, 'disabled'), tokens)
 
     def test_credentials(self):
         for value in ("MQTT_PASSWORD='a$b c'","MQTT_PASSWORD=ordinary","MQTT_PASSWORD=\"abc\""):
@@ -508,7 +508,7 @@ class PlanCacheTests(unittest.TestCase):
             with patch.object(sys, 'argv', ['configuration.py', 'check-job', job]), redirect_stdout(output):
                 self.assertEqual(sc.main(), 0)
             self.assertEqual(output.getvalue().strip(),
-                             plan['launch_tokens'].get(job, '') + '|false')
+                             plan['launch_tokens'].get(job, '') + '|false|' + plan['monitoring_profile'])
 
 
 if __name__ == '__main__':

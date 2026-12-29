@@ -15,7 +15,7 @@ Select one explicit profile in `/etc/server-tools/scheduler/scheduler-groups.con
 
 Profiles are resolved centrally in `scheduler/configuration.py` before planning, launch validation and snapshots. No automatic detection or profile migration occurs. `enabled` always means standard Linux monitoring. The independent `proxmox` group has been removed. Operators previously using `proxmox=enabled` must explicitly set `monitoring=proxmox`; the normal config reconciliation marks the removed key DEPRECATED without converting it.
 
-LXC retains CPU, memory, filesystem, network I/O, inventory, explicitly selected services and paths, uptime and reboot-required checks. Existing collector scope detection still omits unsupported host counters and host time synchronization inside containers. Profiles do not grant host privileges or restart services.
+LXC retains CPU, memory, filesystem, network and cgroup-scoped block I/O, inventory, explicitly selected services and paths, uptime and reboot-required checks. Existing collector scope detection still omits unsupported host counters and host time synchronization inside containers. Profiles do not grant host privileges or restart services.
 
 Explicit assignments in `/etc/server-tools/scheduler/jobs.local.conf` override profile defaults, for example:
 
@@ -27,7 +27,7 @@ monitoring-services.enabled=false
 
 A disabled group always blocks its jobs, including locally enabled ones. Hardware collectors still require supported scope/interfaces even when explicitly enabled. Since the 2026-12-26 decision, periodic SMART, path and selected-service jobs are automatically disabled when their respective validated target configuration is empty. Explicit enabled overrides do not bypass this prerequisite. Invalid configuration is not treated as empty; an otherwise enabled job retains its diagnostic execution. Filesystem capacity monitoring is independent of additional fstab mounts; RAID and Proxmox retain their existing profile rules. To monitor only selected services in a standard profile, use `monitoring-system.failed_units=false` and configure `services` below. This suppresses both global systemd-state and failed-unit queries; their output fields become null, never a fabricated healthy zero. Uptime and reboot-required remain collected.
 
-The job runner passes the validated setting to the collector as `SERVER_TOOLS_FAILED_UNITS`, including across user switches and timeouts. Direct manual collector/legacy runner calls default to failed-unit collection; set `SERVER_TOOLS_FAILED_UNITS=false` explicitly for a manual LXC test. Scheduler profile selection only affects scheduler-managed runs.
+The job runner passes the validated setting to the collector as `SERVER_TOOLS_FAILED_UNITS`, including across user switches and timeouts. Direct manual collector/legacy runner calls default to failed-unit collection; set `SERVER_TOOLS_FAILED_UNITS=false` explicitly for a manual LXC test. The validated monitoring profile is also passed as `SERVER_TOOLS_MONITORING_PROFILE` to scheduled collectors and guided manual checks; direct collector calls may set it explicitly (see the block I/O contract below).
 
 Config snapshots include `details.monitoring_profile`, effective job enablement and `activation_reason`, and the system job's `failed_units_enabled` inside `jobs` (also in the existing serialized `db.jobs`). The profile itself stays in details; no new top-level database projection field is introduced. Snapshots enumerate allowed fields explicitly and do not automatically copy every configuration value.
 
@@ -227,6 +227,92 @@ By default no services or SMART devices are selected; filesystems include common
 
 Offline: python3 -B tests/monitoring-collect.py; python3 -B tests/monitoring-cpu.py; bash tests/mqtt-contract.sh; bash tests/output-contract.sh. Current inventory is deliberately minimal.
 
+## Shared block I/O contract (decision 2026-12-29, time unknown)
+
+The existing `monitoring-io` job uses the validated monitoring profile and
+the detected collector scope together. The old container behavior
+(`block_io=null` unconditionally) is replaced by cgroup-v2 block accounting.
+
+| Profile | Required scope | Counter source |
+| --- | --- | --- |
+| `enabled` (VM or bare metal) | `system` | `/proc/diskstats` and `/sys/block` |
+| `proxmox` (host) | `system` | Same, with separate RBD guest candidates |
+| `lxc` | `cgroup-v2-visible-root` | `/sys/fs/cgroup/io.stat` |
+| `disabled` | — | No scheduled monitoring job |
+
+No new job, timer, privilege, local state or configuration read by the
+unprivileged collector is required. The scheduler binds the profile to the
+validated start proof and IO execution token. Scope is still checked on every
+collection; a mismatch does not fall back to host-wide counters.
+An unsupported, absent, unreadable or malformed cgroup I/O sample or a
+profile/scope mismatch produces `block_io=null` while retaining independently
+available network and PSI data. A successfully read empty `io.stat` produces
+`[]`, not null. A positive or zero counter is a measured value.
+
+All block rows in `details.block_io` and the existing JSON-serialized
+`db.block_io` share this layout (no DB projection version or column change):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | System block name; cgroup uses canonical decimal `major:minor` without resolving a host-side name |
+| `major`, `minor` | integer | Local kernel block-device number |
+| `read_bytes`, `write_bytes` | nonnegative integer | Cumulative bytes; diskstats sectors × 512 or cgroup `rbytes`/`wbytes` directly |
+| `read_ops`, `write_ops` | nonnegative integer | Cumulative operations; cgroup `rios`/`wios` |
+| `read_ms`, `write_ms`, `in_flight`, `io_ms`, `weighted_io_ms` | integer or null | Existing diskstats measurements; null for cgroup, which cannot supply these fields |
+| `io_layer` | string | Accounting layer, defined below |
+| `counter_generation` | string or null | Local counter-generation hint, defined below |
+| `rbd` | optional object | Existing kernel RBD mapping metadata; not synthesized from cgroup device numbers |
+
+Identity remains on the event: `system.device_id` / `db.device_id` (durable UUID),
+`system.hostname` / `db.hostname`, FQDN, and the observation's `boot_id`.
+Rows inherit that identity; neither per-device IDs nor hostnames are duplicated
+inside the array.
+
+Accounting layers:
+
+- `device_io`: regular system block devices and every visible LXC cgroup
+  block device, including a container's RBD-backed device. On a standard
+  Linux system RBD is also a device of that system.
+- `logical_io`: additional stacked system devices matching `dm-N` or `mdN`;
+  loop/ram/zram devices remain excluded.
+- `proxmox_guest_io`: RBD devices on a Proxmox host whose mapping is not
+  confirmed as a snapshot. This is a candidate accounting layer, not a
+  confirmed guest assignment. The existing RBD metadata and its verification
+  status remain necessary for image attribution.
+- `snapshot_io`: RBD devices on a Proxmox host with a verified non-head
+  snapshot name (mapping status `ok` or `partial`).
+
+Different layers can describe the same underlying I/O; the counters are not
+independent amounts to sum across host and guest or stacked devices.
+
+On native block devices `counter_generation` is `diskseq:<decimal>` when
+the device number and disk sequence match before and after the sample, else
+null. In cgroups it is `cgroup:<st_dev>:<st_ino>` from the visible root before
+and after reading io.stat. This identifies the cgroup accounting lifetime,
+not an immutable physical device; cgroup inode or block-number reuse is
+not fully detectable. Generation values are strings, scoped to the emitting
+device and boot. Each rate-capable counter is cumulative, so valid deltas
+require comparable identities, layers, counter generations and boot IDs,
+positive elapsed time, and nondecreasing counters. Null generation is not
+proof that two samples share a lifetime. Historical rows without the new
+fields retain the previous contract and must not be assigned invented values.
+
+Direct collector calls default to the legacy/scope-based profile `unknown`
+when the environment variable is absent (system RBD is treated as a guest
+candidate for compatibility; visible cgroups use io.stat). Manual checks use the
+effective profile; for a disabled group an explicit one-shot check uses this
+scope-based fallback. To reproduce a configured profile directly without
+MQTT, for example on an LXC system:
+
+```bash
+printf '{}\n' | runuser -u server-tools -- env SERVER_TOOLS_MONITORING_PROFILE=lxc \
+    /usr/bin/python3 -I -B /opt/server-tools/lib/monitoring-collect.py io | jq .
+```
+
+Offline tests: `python3 -B tests/monitoring-collect.py`,
+`python3 -B tests/scheduler-launch-check.py`, `python3 -B tests/scheduler-config.py`
+and `bash tests/mqtt-contract.sh`.
+
 ## Kernel RBD mapping metadata (decision 2026-12-23)
 
 The existing 60-second `monitoring-io` job additionally captures local kernel
@@ -234,9 +320,8 @@ RBD mapping metadata for every whole `rbdN` block device in its usual
 `block_io` sample. The collector reads only selected attributes in
 `/sys/block/rbdN` and `/sys/block/rbdN/device` as the existing unprivileged
 job account. No Ceph command, Proxmox API call, elevated permission, state file,
-new job, extra timer or separate event is required. Container-scoped I/O and
-other block devices are unchanged. Existing job enablement and cadence
-overrides remain applicable.
+new job, extra timer or separate event is required. The shared block I/O contract above extends container and other block-device
+counters. Existing job enablement and cadence overrides remain applicable.
 
 The existing counters, device name, major/minor and event-level `boot_id`
 remain unchanged. A new optional `rbd` object is added inside the corresponding

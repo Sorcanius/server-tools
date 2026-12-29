@@ -29,12 +29,12 @@ class DispatchTests(unittest.TestCase):
         groups = sc.cfg.effective(groups, group_override)
         jobs = sc.cfg.effective(jobs, job_override)
         local = sc.cfg.parse(job_override, '<test>', allowed=jobs)
-        groups, jobs, _ = sc.resolve_monitoring_profile(groups, jobs, local)
+        groups, jobs, profile = sc.resolve_monitoring_profile(groups, jobs, local)
         settings = {'automatic_delay_enabled': 'true', 'asymptotic_time_limit': '7200',
                     'damping_multiplier': '3'}
         plans = sc.effective_delay_plans(jobs, local, settings, '12345678-1234-4234-8234-123456789abc')
-        return dict(groups=groups, jobs=jobs, delay_plans=plans,
-                    launch_tokens=sc.launch_tokens(definitions, groups, jobs, plans),
+        return dict(groups=groups, jobs=jobs, delay_plans=plans, monitoring_profile=profile,
+                    launch_tokens=sc.launch_tokens(definitions, groups, jobs, plans, profile),
                     intervals={k[:-9]: sc.nominal_interval_seconds(v)
                                for k, v in jobs.items() if k.endswith('.schedule')})
 
@@ -46,6 +46,13 @@ class DispatchTests(unittest.TestCase):
         self.assertNotIn('monitoring-smart', plan['launch_tokens'])
         self.assertEqual(plan['delay_plans']['heartbeat']['source'], 'override')
         self.assertEqual(plan['intervals']['heartbeat'], 300)
+
+    def test_io_profile_changes_only_relevant_launch_tokens(self):
+        plans = [self.config('base=enabled\nmonitoring=' + profile, '')
+                 for profile in ('enabled', 'lxc', 'proxmox')]
+        self.assertEqual(len({p['launch_tokens']['monitoring-io'] for p in plans}), 3)
+        self.assertEqual(len({p['launch_tokens']['heartbeat'] for p in plans}), 1)
+        self.assertEqual(len({p['launch_tokens']['monitoring-cpu'] for p in plans}), 1)
 
     def test_empty_configuration(self):
         self.assertEqual(self.config('', '')['launch_tokens'], {})

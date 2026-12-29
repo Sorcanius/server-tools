@@ -210,7 +210,7 @@ def sysfs_uint(path):
     return value if value is not None and re.fullmatch(r"[0-9]+", value) else None
 
 
-def rbd_token(path):
+def disk_token(path):
     dev = sysfs_text(path / "dev")
     if dev is None or not re.fullmatch(r"[0-9]+:[0-9]+", dev):
         return None
@@ -223,7 +223,7 @@ def empty_rbd():
 
 
 def read_rbd(path):
-    token = rbd_token(path)
+    token = disk_token(path)
     metadata = empty_rbd()
     if token is not None:
         for key, filename in RBD_FIELDS.items():
@@ -238,32 +238,101 @@ def read_rbd(path):
     return token, metadata
 
 
-def collect_block_io(proc, sys_block):
+def system_io_layer(name, profile, metadata):
+    if metadata is not None and profile in ("proxmox", "unknown"):
+        # A local RBD mapping is only a candidate guest device. The metadata
+        # does not establish guest ownership; keep snapshots separate.
+        if (metadata["status"] in ("ok", "partial") and
+                metadata["snapshot"] not in (None, "-")):
+            return "snapshot_io"
+        return "proxmox_guest_io"
+    if re.fullmatch(r"(?:dm-|md)[0-9]+", name):
+        return "logical_io"
+    return "device_io"
+
+
+def collect_block_io(proc, sys_block, profile="unknown"):
     names = {p.name for p in sys_block.iterdir()
              if not p.name.startswith(("loop", "ram", "zram"))}
-    # Bracket the existing diskstats read with local mapping-generation checks.
-    # Never discard a counter row merely because an RBD mapping is unavailable.
+    # Bracket diskstats with generation checks for each whole block device.
+    # Preserve the counter row even when its generation is unavailable.
     rbd = {name: read_rbd(sys_block / name) for name in sorted(names)
            if re.fullmatch(r"rbd[0-9]+", name)}
+    tokens = {name: rbd[name][0] if name in rbd else disk_token(sys_block / name)
+              for name in names}
     disks = parse_disks((proc / "diskstats").read_text(), names)
     for row in disks:
-        if row["name"] not in rbd:
-            continue
-        token, metadata = rbd[row["name"]]
-        current = rbd_token(sys_block / row["name"])
-        if token is None or token != current or token[0] != f'{row["major"]}:{row["minor"]}':
-            metadata = empty_rbd()
-        elif not any(metadata[key] is not None for key in RBD_FIELDS):
-            # A known local generation alone does not identify a Ceph image.
-            pass
-        elif token[1] is None:
-            metadata["status"] = "unverified"
-        elif all(metadata[key] is not None for key in RBD_FIELDS):
-            metadata["status"] = "ok"
-        else:
-            metadata["status"] = "partial"
-        row["rbd"] = metadata
+        name = row["name"]
+        token = tokens[name]
+        current = disk_token(sys_block / name)
+        matched = token is not None and token == current and token[0] == f'{row["major"]}:{row["minor"]}'
+        row["counter_generation"] = ("diskseq:" + token[1]
+                                     if matched and token[1] is not None else None)
+        metadata = None
+        if name in rbd:
+            _, metadata = rbd[name]
+            if not matched:
+                metadata = empty_rbd()
+            elif not any(metadata[key] is not None for key in RBD_FIELDS):
+                # A known local generation alone does not identify a Ceph image.
+                pass
+            elif token[1] is None:
+                metadata["status"] = "unverified"
+            elif all(metadata[key] is not None for key in RBD_FIELDS):
+                metadata["status"] = "ok"
+            else:
+                metadata["status"] = "partial"
+            row["rbd"] = metadata
+        row["io_layer"] = system_io_layer(name, profile, metadata)
     return disks
+
+
+CG_IO_FIELDS = {"rbytes": "read_bytes", "wbytes": "write_bytes",
+                "rios": "read_ops", "wios": "write_ops"}
+
+
+def parse_cgroup_io(text):
+    """Normalize cgroup-v2 io.stat without inventing unsupported counters."""
+    result, seen = [], set()
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        dev, *items = line.split()
+        if not re.fullmatch(r"[0-9]+:[0-9]+", dev):
+            raise ValueError("Invalid cgroup block device")
+        major, minor = map(int, dev.split(":"))
+        if (major, minor) in seen:
+            raise ValueError("Duplicate cgroup block device")
+        seen.add((major, minor))
+        counters = {}
+        for item in items:
+            key, value = item.split("=", 1)
+            if key not in CG_IO_FIELDS:
+                continue
+            if (key in counters or not re.fullmatch(r"[0-9]{1,20}", value)
+                    or int(value) > 2**64 - 1):
+                raise ValueError("Invalid cgroup I/O counter")
+            counters[key] = int(value)
+        if counters.keys() != CG_IO_FIELDS.keys():
+            raise ValueError("Incomplete cgroup I/O counters")
+        result.append(dict(name=f"{major}:{minor}", major=major, minor=minor,
+                           **{field: counters[key] for key, field in CG_IO_FIELDS.items()},
+                           read_ms=None, write_ms=None, in_flight=None, io_ms=None,
+                           weighted_io_ms=None, io_layer="device_io"))
+    return result
+
+
+def collect_cgroup_io(cgroup):
+    # The visible cgroup root identifies the container's aggregate accounting,
+    # not the host block device. Check that the root survives the measurement.
+    before = cgroup.stat()
+    rows = parse_cgroup_io((cgroup / "io.stat").read_text())
+    after = cgroup.stat()
+    if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+        raise ValueError("Cgroup changed during I/O collection")
+    for row in rows:
+        row["counter_generation"] = f"cgroup:{before.st_dev}:{before.st_ino}"
+    return rows
 
 
 def io(sc, settings, thresholds):
@@ -284,8 +353,13 @@ def io(sc, settings, thresholds):
         for item in net:
             item["addresses"] = addresses.get(item["name"])
     disks = None
-    if sc == "system":
-        disks = collect_block_io(PROC, Path("/sys/block"))
+    profile = os.environ.get("SERVER_TOOLS_MONITORING_PROFILE", "unknown")
+    if sc == "system" and profile in ("enabled", "proxmox", "unknown"):
+        disks = collect_block_io(PROC, Path("/sys/block"), profile)
+    elif sc == "cgroup-v2-visible-root" and profile in ("lxc", "unknown"):
+        # Unavailable/malformed controller data must not erase network or PSI,
+        # and must never trigger a fallback to host-wide diskstats.
+        disks = optional(lambda: collect_cgroup_io(CG))
     psi = optional(lambda: pressure((CG / "io.pressure") if sc != "system" else PROC / "pressure/io"))
     return {"interfaces": net, "block_io": disks, "io_psi": psi}, [], "ok"
 

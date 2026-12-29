@@ -22,8 +22,8 @@ STAMPS = (('code',), ('config',))
 
 
 class ProofTests(unittest.TestCase):
-    def proof(self, value='TRUE', checked=NOW):
-        return check.make_proof('heartbeat', TOKEN, value, checked, *STAMPS)
+    def proof(self, value='TRUE', checked=NOW, profile='lxc'):
+        return check.make_proof('heartbeat', TOKEN, value, profile, checked, *STAMPS)
 
     def test_smart_configuration_and_validator_are_proof_inputs(self):
         with patch.object(check.os.path, 'lexists', return_value=True):
@@ -40,7 +40,7 @@ class ProofTests(unittest.TestCase):
                     patch.object(check.time, 'time', return_value=NOW), \
                     patch.object(check, 'full_check') as fallback:
                 self.assertEqual(check.verify('heartbeat', TOKEN, self.proof(value)),
-                                 (TOKEN, value))
+                                 (TOKEN, value, 'lxc'))
                 self.assertEqual(stamps.call_count, 2)
                 fallback.assert_not_called()
 
@@ -52,7 +52,9 @@ class ProofTests(unittest.TestCase):
                 ('heartbeat', TOKEN, proof.replace(':TRUE:', ':false:'), NOW, STAMPS),
                 ('heartbeat', TOKEN, proof[:-1], NOW, STAMPS),
                 ('heartbeat', TOKEN, '', NOW, STAMPS),
-                ('heartbeat', TOKEN, 'v2'+proof[2:], NOW, STAMPS),
+                ('heartbeat', TOKEN, 'v1'+proof[2:], NOW, STAMPS),
+                ('heartbeat', TOKEN, proof.replace(':lxc:', ':proxmox:'), NOW, STAMPS),
+                ('heartbeat', TOKEN, proof.replace(':lxc:', ':invalid:'), NOW, STAMPS),
                 ('heartbeat', TOKEN, proof, NOW-1, STAMPS),
                 ('heartbeat', TOKEN, proof, NOW+check.MAX_AGE, STAMPS),
                 ('heartbeat', TOKEN, proof, NOW, (('new-code',), STAMPS[1])),
@@ -60,28 +62,29 @@ class ProofTests(unittest.TestCase):
             with self.subTest(candidate=candidate, instant=instant, stamps=stamps), \
                     patch.object(check, 'stamps', return_value=stamps), \
                     patch.object(check.time, 'time', return_value=instant), \
-                    patch.object(check, 'full_check', return_value=('', 'false')) as fallback:
-                self.assertEqual(check.verify(job, token, candidate), ('', 'false'))
+                    patch.object(check, 'full_check', return_value=('', 'false', 'proxmox')) as fallback:
+                self.assertEqual(check.verify(job, token, candidate), ('', 'false', 'proxmox'))
                 fallback.assert_called_once_with(job, stamps)
 
     def test_concurrent_change_forces_fallback(self):
         changed = (STAMPS[0], ('changed',))
         with patch.object(check, 'stamps', side_effect=[STAMPS, changed, changed]), \
                 patch.object(check.time, 'time', return_value=NOW), \
-                patch.object(check, 'full_check', return_value=('b'*64, 'false')) as fallback:
-            self.assertEqual(check.verify('heartbeat', TOKEN, self.proof()), ('b'*64, 'false'))
+                patch.object(check, 'full_check', return_value=('b'*64, 'false', 'proxmox')) as fallback:
+            self.assertEqual(check.verify('heartbeat', TOKEN, self.proof()), ('b'*64, 'false', 'proxmox'))
             fallback.assert_called_once_with('heartbeat', changed)
 
     def test_fallback_revalidates_current_plan(self):
         new_plan = {'launch_tokens': {'heartbeat': 'b'*64},
-                    'jobs': {'monitoring-system.failed_units': 'false'}}
+                    'jobs': {'monitoring-system.failed_units': 'false'},
+                    'monitoring_profile': 'proxmox'}
         with patch.object(sc, 'validate_checkout') as validate, \
                 patch.object(sc, 'read_plan', return_value=new_plan) as read, \
                 patch.object(check, 'stamps', return_value=STAMPS):
-            self.assertEqual(check.full_check('heartbeat', STAMPS), ('b'*64, 'false'))
+            self.assertEqual(check.full_check('heartbeat', STAMPS), ('b'*64, 'false', 'proxmox'))
             validate.assert_called_once()
             read.assert_called_once_with(cached=True)
-            self.assertEqual(check.full_check('disabled-job', STAMPS), ('', 'false'))
+            self.assertEqual(check.full_check('disabled-job', STAMPS), ('', 'false', 'proxmox'))
         with patch.object(sc, 'validate_checkout', side_effect=ValueError('not ready')), \
                 patch.object(sc, 'read_plan') as read:
             with self.assertRaises(ValueError):
@@ -110,7 +113,8 @@ class ProofTests(unittest.TestCase):
                           'heartbeat.run_telemetry': 'false',
                           'heartbeat.expected_duration_s': 'null',
                           'monitoring-system.failed_units': 'false'},
-                    intervals={'heartbeat': 60}, launch_tokens={'heartbeat': TOKEN})
+                    intervals={'heartbeat': 60}, launch_tokens={'heartbeat': TOKEN},
+                    monitoring_profile='lxc')
         with patch.object(scheduler, 'safe_script'), \
                 patch.object(scheduler.pwd, 'getpwnam'), \
                 patch.object(scheduler.subprocess, 'run',
@@ -120,7 +124,7 @@ class ProofTests(unittest.TestCase):
             args = run.call_args.args[0]
             self.assertEqual(args[-1], self.proof('false'))
             self.assertEqual(check.matching_value('heartbeat', TOKEN, args[-1], NOW, *STAMPS),
-                             'false')
+                             ('false', 'lxc'))
             scheduler.launch('heartbeat', '/opt/server-tools/job.sh', plan, NOW, NOW)
             self.assertEqual(run.call_args.args[0][-1], 'null')
 
@@ -147,12 +151,15 @@ publish_run() { echo "skipped:$6"; }
 '''
         def run(proof, result):
             return subprocess.run(['bash', '-eu', '-c', prefix+block+
-                                   '\necho "start:$SERVER_TOOLS_FAILED_UNITS"\n',
+                                   '\necho "start:$SERVER_TOOLS_FAILED_UNITS:$SERVER_TOOLS_MONITORING_PROFILE"\n',
                                    'test', TOKEN, proof, result], capture_output=True, text=True)
         for proof in (self.proof(), ''):
-            self.assertEqual(run(proof, TOKEN+'|false').stdout, 'start:false\n')
-            self.assertEqual(run(proof, '|false').stdout, 'skipped:configuration-changed\n')
+            self.assertEqual(run(proof, TOKEN+'|false|lxc').stdout, 'start:false:lxc\n')
+            self.assertEqual(run(proof, '|false|lxc').stdout, 'skipped:configuration-changed\n')
             self.assertEqual(run(proof, 'error').returncode, 2)
+            self.assertEqual(run(proof, TOKEN+'|false|invalid').returncode, 2)
+            self.assertEqual(run(proof, TOKEN+'|false').returncode, 2)
+            self.assertEqual(run(proof, TOKEN+'|true|proxmox').stdout, 'start:true:proxmox\n')
 
 
 @unittest.skipUnless(os.geteuid() == 0, 'root-owned isolated fixture requires root')

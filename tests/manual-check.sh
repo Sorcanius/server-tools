@@ -111,6 +111,33 @@ rc=$?
 set -e
 [[ "$rc" == 1 ]]
 jq -es 'map(select(.service=="mount-check" and .exit_code==0))|length==1' "$CHECK_TEST_EVENTS" >/dev/null
+# The configured profile reaches both timeout and direct executions. Mock
+# runuser only inside the private runner copy, clearing inherited profile
+# first so the explicit env argument must be present after user switching.
+mkdir -p "$fixture/repo/jobs/profile-probe"
+cat > "$fixture/repo/jobs/profile-probe/run.sh" <<'PROBE'
+printf 'observed-profile=%s\n' "${SERVER_TOOLS_MONITORING_PROFILE:-missing}"
+PROBE
+cat > "$fixture/runuser" <<'RUNUSER'
+#!/usr/bin/env bash
+[[ "$1" == -u && "$3" == -- ]] || exit 2
+shift 3
+unset SERVER_TOOLS_MONITORING_PROFILE
+exec "$@"
+RUNUSER
+chmod +x "$fixture/runuser"
+sed -i "s|/usr/sbin/runuser|$fixture/runuser|g" "$runner"
+for user in root nobody; do
+    for timeout in 0 10; do
+        for profile in lxc proxmox enabled disabled; do
+            expected="$profile"
+            [[ "$profile" != disabled ]] || expected=unknown
+            rm -f -- "$fixture/logs/profile-probe.log"
+            bash "$runner" profile-probe "$fixture/repo/jobs/profile-probe/run.sh" "$user" "$timeout" null 0 "" "$(date +%s)" "$(cat /proc/sys/kernel/random/uuid)" true null "" true true "$profile"
+            grep -Fxq "observed-profile=$expected" "$fixture/logs/profile-probe.log"
+        done
+    done
+done
 # An unconfigured SMART check publishes the explicit empty observation only
 # in manual mode, reusing the normal collector result rather than inventing a disk.
 cat > "$fixture/repo/lib/monitoring-collect.py" <<'PYCOLLECT'
