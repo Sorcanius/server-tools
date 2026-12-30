@@ -6,6 +6,8 @@
 # Additional manual checks: real observations, no repairs or configuration changes.
 set -Eeuo pipefail
 umask 077
+# Increment the script version with each functional change.
+readonly RESETTER_VERSION='1.0.0'
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 
 usage() {
@@ -13,6 +15,7 @@ usage() {
 Usage:
   sudo bash monitoring-reset.sh                 # guided menu
   bash monitoring-reset.sh --interactive
+  bash monitoring-reset.sh --version
   bash monitoring-reset.sh service UNIT [active|inactive] [--apply]
   bash monitoring-reset.sh path ABSOLUTE_PATH [warning|error|critical] [--apply]
   bash monitoring-reset.sh smart DEVICE_PATH [--apply]
@@ -362,7 +365,7 @@ interactive() {
         args=("$chosen_kind" "$selected_target")
         [[ -z "$selected_option" ]] || args+=("$selected_option")
         # Validate in a subshell so a bad manual value returns to the menu.
-        if ! preview=$(/usr/bin/bash "$script_dir/monitoring-reset.sh" "${args[@]}"); then
+        if ! preview=$(prepare_reset "${args[@]}" && show_preview); then
             printf 'Ungültiges Ziel; keine Meldung gesendet.\n'
             continue
         fi
@@ -386,6 +389,12 @@ interactive() {
     done
 }
 
+# Keep stdout machine-readable for JSON previews and internal calls.
+if [[ $# == 1 && $1 == --version ]]; then
+    printf '%s\n' "$RESETTER_VERSION"
+    exit 0
+fi
+printf 'Server-Tools Monitoring-Resetter – Version %s\n' "$RESETTER_VERSION" >&2
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
 if (( $# == 0 )) || [[ $# == 1 && $1 == --interactive ]]; then
     interactive
