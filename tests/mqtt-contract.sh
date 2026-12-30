@@ -155,6 +155,19 @@ check monitoring-cpu warning 0 '{"scope":"system","cpu_usage_percent":95,"cpu_ti
     if mqtt_build_event info job-run Test 0 '{"run_status":"running"}' >/dev/null 2>&1; then exit 1; fi
     check heartbeat heartbeat 0 '{}' '(.db | has("run_id") | not)'
 )
+# Reset is not a lifecycle event and must never carry run correlation.
+(
+    unset SERVER_TOOLS_JOB_ID SERVER_TOOLS_RUN_ID SERVER_TOOLS_SCHEDULED_AT
+    reset='{"job_id":"debian-update","manual_reset":true,"run_status":"manual_reset","reason":"operator-override"}'
+    check job-run info 0 "$reset" '.db.job_id=="debian-update" and .db.run_status=="manual_reset" and .db.reason=="operator-override" and (.db | has("run_id") or has("scheduled_at") or has("started_at") or has("finished_at") | not)'
+    for bad in '{"job_id":"debian-update","run_status":"manual_reset","reason":"operator-override"}' \
+               '{"job_id":"../bad","manual_reset":true,"run_status":"manual_reset","reason":"operator-override"}' \
+               '{"job_id":"debian-update","manual_reset":true,"run_status":"manual_reset","reason":"operator-override","run_id":"fake"}'; do
+        if mqtt_build_event info job-run Test 0 "$bad" >/dev/null 2>&1; then exit 1; fi
+    done
+    if SERVER_TOOLS_JOB_ID=debian-update mqtt_build_event info job-run Test 0 "$reset" >/dev/null 2>&1; then exit 1; fi
+    if mqtt_build_event success job-run Test 0 "$reset" >/dev/null 2>&1; then exit 1; fi
+)
 check config-snapshot info 0 '{"snapshot_version":1,"snapshot_status":"complete","snapshot_hash":"example","cron_timezone":"Europe/Berlin","git_commit":"abc","snapshot_interval_s":3600,"snapshot_offset_s":120,"groups":{"base":true,"monitoring":false},"jobs":[{"job_id":"heartbeat","enabled":true,"run_telemetry":false},{"job_id":"monitoring-memory","enabled":false,"effective_thresholds":{"ram_used_percent":{"warning":85,"error":90,"critical":null}}}],"services":[],"private_extra":"not mapped"}' '.db.snapshot_version == 1 and .db.snapshot_status == "complete" and .db.cron_timezone == "Europe/Berlin" and (.db.groups | fromjson) == .details.groups and (.db.jobs | fromjson) == .details.jobs and (.db.jobs | fromjson)[1].effective_thresholds.ram_used_percent == {"warning":85,"error":90,"critical":null} and (.db | has("effective_thresholds") | not) and (.db.services | fromjson) == [] and (.db | has("private_extra") | not)'
 check config-snapshot info 0 '{"monitoring_profile":"lxc","jobs":[{"job_id":"monitoring-system","failed_units_enabled":false}]}' '.details.monitoring_profile == "lxc" and (.db.jobs | fromjson)[0].failed_units_enabled == false and (.db | has("monitoring_profile") | not)'
 check monitoring-system info 0 '{"systemd_state":null,"failed_units":null,"failed_unit_names":null,"uptime_s":42}' '.db.failed_units == null and .db.failed_unit_names == null and .db.uptime_s == 42'

@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 umask 077
 # Increment the script version with each functional change.
-readonly RESETTER_VERSION='1.0.0'
+readonly RESETTER_VERSION='1.1.0'
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 
 usage() {
@@ -23,6 +23,7 @@ Usage:
   bash monitoring-reset.sh system reboot-required [--apply]
   sudo bash monitoring-reset.sh reboot-diagnosis
   sudo bash monitoring-reset.sh check JOB_ID [--apply]
+  sudo bash monitoring-reset.sh job JOB_ID [--apply]
   sudo bash monitoring-reset.sh mount-check [--apply]
 
 With arguments, without --apply the proposed details are shown only.
@@ -31,6 +32,9 @@ one explicit manual OK observation for the selected local object, regardless
 of its actual state or configuration. Defaults: active / warning.
 The check/mount-check commands instead run a real, one-time diagnostic job
 with lifecycle telemetry, without enabling it or repairing anything.
+The job command publishes an explicit technical failure reset for a registered
+job, without executing it or asserting a successful run. Root is required to
+read the job inventory.
 The reboot-diagnosis command only displays local evidence; no MQTT publication.
 No repair or configuration change. A later real fault can be reported again.
 HELP
@@ -38,6 +42,19 @@ HELP
 
 die() { echo "monitoring-reset: $*" >&2; exit 1; }
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+
+# Include disabled jobs; validate via the trusted scheduler configuration.
+job_inventory() {
+    (( EUID == 0 )) || die 'Root required to read registered jobs'
+    /usr/bin/python3 -I -B -S /opt/server-tools/scheduler/configuration.py read-job-inventory
+}
+
+registered_job() {
+    local job=$1 inventory
+    [[ "$job" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ${#job} -le 128 ]] || return 1
+    inventory=$(job_inventory) || return 1
+    jq -e --arg job "$job" 'type=="object" and has($job)' <<< "$inventory" >/dev/null
+}
 
 prepare_reset() {
     if (( $# < 2 || $# > 4 )); then usage >&2; exit 2; fi
@@ -52,6 +69,15 @@ prepare_reset() {
     (( $# == 0 )) || { usage >&2; exit 2; }
 
     case "$kind" in
+        job)
+            [[ "$option_supplied" == false ]] || die 'Job reset accepts no additional option'
+            registered_job "$target" || die 'Unknown or unavailable job'
+            service=job-run
+            details=$(jq -cn --arg target "$target" '
+                {manual_reset:true,job_id:$target,run_status:"manual_reset",reason:"operator-override"}')
+            message='Manual job failure reset (operator override; not a job run)'
+            return 0
+            ;;
         service)
             unit_pattern='^[A-Za-z0-9_.@:\\-]+\.service$'
             [[ "$target" =~ $unit_pattern && "$target" != -* ]] || die 'Invalid service unit'
@@ -117,10 +143,15 @@ publish_reset() (
     exec 8<>"$runtime/repository.lock" || die 'Unable to open repository lock'
     flock -s -w 10 8 || die 'Repository busy'
     [[ ! -e /var/lib/server-tools/bootstrap/checkout-incomplete && ! -L /var/lib/server-tools/bootstrap/checkout-incomplete ]] || die 'Checkout incomplete'
-    job_lock="$runtime/job-$service.lock"
+    if [[ "$service" == job-run ]]; then
+        registered_job "$target" || die 'Job registration changed; retry'
+        job_lock="$runtime/job-$target.lock"
+    else
+        job_lock="$runtime/job-$service.lock"
+    fi
     [[ ! -L "$job_lock" ]] || die 'Unsafe job lock'
     exec 9>"$job_lock" || die 'Unable to open job lock'
-    flock -n 9 || die 'Monitoring job already running; retry'
+    flock -n 9 || die 'Job already running; retry'
 
     unset SERVER_TOOLS_JOB_ID SERVER_TOOLS_RUN_ID SERVER_TOOLS_SCHEDULED_AT SERVER_TOOLS_JOB_INTERVAL_SECONDS SERVER_TOOLS_RUN_TELEMETRY
     source /opt/server-tools/lib/output.sh || die 'Output library unavailable'
@@ -318,7 +349,8 @@ interactive() {
             'Linux md-RAID – Array' \
             'Proxmox – echte Prüfung' \
             'Proxmox Storage – echte Prüfung' \
-            'Job-Ausführung – Prüfjob auswählen' || return 0
+            'Job-Ausführung – Prüfjob auswählen' \
+            'Job-Ausführungsfehler – manuell zurücksetzen' || return 0
         check_job=
         case "$selection" in
             4) chosen_kind=smart;;
@@ -336,6 +368,7 @@ interactive() {
             13)
                 choose "Welcher Prüfjob soll einmalig ausgeführt werden?" "${CHECK_JOBS[@]}" || continue
                 check_job=${CHECK_JOBS[selection-1]};;
+            14) chosen_kind=job;;
         esac
         if [[ -n "$check_job" ]]; then
             if ! preview=$(check_plan "$check_job"); then
@@ -351,7 +384,19 @@ interactive() {
             esac
             continue
         fi
-        if [[ "$chosen_kind" == system ]]; then
+        if [[ "$chosen_kind" == job ]]; then
+            local inventory
+            local -a registered=()
+            if ! inventory=$(job_inventory); then
+                printf 'Job-Inventur nicht verfügbar; keine Rückstellung.\n'
+                continue
+            fi
+            mapfile -t registered < <(jq -r 'keys[]' <<< "$inventory")
+            (( ${#registered[@]} > 0 )) || continue
+            choose "Welcher Job-Ausführungsfehler soll zurückgesetzt werden?" "${registered[@]}" || continue
+            selected_target=${registered[selection-1]}
+            selected_option=
+        elif [[ "$chosen_kind" == system ]]; then
             choose "Welcher Systemzustand?" 'Neustart erforderlich – Ursache prüfen' 'Neustart erforderlich – Monitoring zurücksetzen' || continue
             if [[ "$selection" == 1 ]]; then
                 reboot_diagnosis
@@ -374,7 +419,11 @@ interactive() {
         message=$(jq -er '.message' <<< "$preview") || continue
         details=$(jq -ec '.details' <<< "$preview") || continue
         printf '%s\n' "$preview"
-        printf '\nDies bestätigt künstlich einen OK-Zustand, ohne Prüfung oder Reparatur.\n'
+        if [[ "$chosen_kind" == job ]]; then
+            printf '\nNur den technischen Jobfehler zurücksetzen; keine Ausführung, kein erfolgreicher Lauf, keine Änderung der Meldepflicht.\n'
+        else
+            printf '\nDies bestätigt künstlich einen OK-Zustand, ohne Prüfung oder Reparatur.\n'
+        fi
         printf 'Rückstellung jetzt senden? [j/N]: '
         IFS= read -r answer || return 0
         case "$answer" in

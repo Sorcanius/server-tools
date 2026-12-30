@@ -160,7 +160,12 @@ touch "$fixture/locks/repository.lock"
 export RESET_CHECK_CAPTURE="$fixture/check-capture"
 cat > "$fixture/configuration.py" <<'PYPLAN'
 import json
+import sys
 jobs = "monitoring-cpu monitoring-memory monitoring-filesystem monitoring-io monitoring-proxmox monitoring-proxmox-storage mount-check monitoring-services monitoring-paths monitoring-smart monitoring-system monitoring-raid monitoring-inventory heartbeat".split()
+if sys.argv[1] == "read-job-inventory":
+    print(json.dumps({job: {"enabled": job != "debian-update", "script": "/unused", "activation_reason": "enabled"}
+                      for job in jobs + ["debian-update", "project-zomboid-update"]}))
+    sys.exit(0)
 values = {job + "." + key: value for job in jobs
           for key, value in (("user", "root" if job == "mount-check" or job.startswith("monitoring-proxmox") else "server-tools"), ("timeout", "600" if job == "mount-check" else "15"))}
 values["monitoring-system.failed_units"] = "false"
@@ -175,14 +180,14 @@ menu="$fixture/monitoring-reset.sh"
 # Empty input, back, unknown input, unsupported components, rejection and EOF
 # at confirmation must never invoke the capture sink.
 for input in '' $'0\n' $'4\n0\n0\n' $'1\nn\n2\nn\n3\nn\n7\nn\n9\nn\n11\nn\n12\nn\n13\n0\n0\n' \
-        $'4\n1\nn\n0\n' $'5\n1\n\n0\n' $'8\n1\n' \
+        $'4\n1\nn\n0\n' $'5\n1\n\n0\n' $'8\n2\n' \
         $'4\n2\n/dev/../invalid\n0\n' $'bad\n999999999999999999999\n0\n'; do
     printf '%s' "$input" | bash "$menu" --interactive >/dev/null 2>&1
     [[ ! -e "$RESET_TEST_CAPTURE" && ! -e "$RESET_CHECK_CAPTURE" ]]
 done
 # Each approved selection sends exactly its displayed target, using the
 # configured option or a manually chosen option for an absent object.
-output=$(printf '5\n1\nj\n6\n1\nj\n4\n2\n/dev/removed\nja\n10\n1\nJ\n8\n1\nj\n0\n' | bash "$menu")
+output=$(printf '5\n1\nj\n6\n1\nj\n4\n2\n/dev/removed\nja\n10\n1\nJ\n8\n2\nj\n0\n' | bash "$menu")
 grep -Fq 'example.service (inactive)' <<< "$output"
 grep -Fq '/mnt/example space (critical)' <<< "$output"
 jq -es '
@@ -230,3 +235,81 @@ rc=$?
 set -e
 [[ "$rc" == 75 ]]
 echo 'Real check menu and one-shot runner contract passed (offline).'
+
+# Job reset is a separate operator event, never a runner invocation.
+rm -f -- "$RESET_TEST_CAPTURE" "$RESET_CHECK_CAPTURE"
+[[ $(bash "$menu" --version) == 1.1.0 ]]
+for input in $'14\n0\n0\n' $'14\n1\nn\n0\n' $'14\n1\n'; do
+    printf '%s' "$input" | bash "$menu" >/dev/null 2>&1
+    [[ ! -e "$RESET_TEST_CAPTURE" && ! -e "$RESET_CHECK_CAPTURE" ]]
+done
+for target in debian-update project-zomboid-update; do
+    preview=$(bash "$menu" job "$target")
+    jq -e --arg job "$target" '
+        .service=="job-run" and .category=="info" and .exit_code==0
+        and .details=={job_id:$job,manual_reset:true,run_status:"manual_reset",reason:"operator-override"}
+    ' <<< "$preview" >/dev/null
+    [[ ! -e "$RESET_TEST_CAPTURE" && ! -e "$RESET_CHECK_CAPTURE" ]]
+    event=$(mqtt_build_event info job-run "$(jq -r '.message' <<< "$preview")" 0 "$(jq -c '.details' <<< "$preview")")
+    jq -e --arg job "$target" '
+        .db.job_id==$job and .db.run_status=="manual_reset" and .db.reason=="operator-override"
+        and .details.manual_reset==true and
+        (.db | has("run_id") or has("scheduled_at") or has("started_at") or has("finished_at") or has("duration_s") | not)
+    ' <<< "$event" >/dev/null
+done
+for target in unknown /bin/sh '../debian-update'; do
+    ! bash "$menu" job "$target" --apply >/dev/null 2>&1 || exit 1
+done
+! bash "$menu" job debian-update extra --apply >/dev/null 2>&1 || exit 1
+[[ ! -e "$RESET_TEST_CAPTURE" && ! -e "$RESET_CHECK_CAPTURE" ]]
+bash "$menu" job debian-update --apply >/dev/null
+printf '14\n1\nj\n0\n' | bash "$menu" >/dev/null
+# debian-update sorts first in this fixture.
+jq -es 'length==2 and all(.[]; .target=="debian-update" and .service=="job-run" and .details.run_status=="manual_reset")' "$RESET_TEST_CAPTURE" >/dev/null
+[[ ! -e "$RESET_CHECK_CAPTURE" ]]
+echo 'Manual job reset CLI, menu, validation and MQTT contract passed (offline).'
+# Exercise the real publisher and job-specific lock in an isolated copy.
+python3 -I -B - "$reset" "$fixture/publish-reset.sh" <<'PY'
+from pathlib import Path
+import sys
+src, target = map(Path, sys.argv[1:])
+root = target.parent
+s = src.read_text().replace("(( EUID == 0 ))", "true")
+for old, new in (("/run/server-tools/locks", str(root / "locks")),
+                 ("/var/lib/server-tools/bootstrap/checkout-incomplete", str(root / "checkout-incomplete")),
+                 ("/opt/server-tools/scheduler/configuration.py", str(root / "configuration.py")),
+                 ("/opt/server-tools/lib/output.sh", str(root / "output.sh"))):
+    s = s.replace(old, new)
+target.write_text(s)
+PY
+export RESET_PUBLISH_CAPTURE="$fixture/wire-events"
+cat > "$fixture/output.sh" <<'SINK'
+output_ready() { return 0; }
+output_build_event() {
+    [[ -z "${SERVER_TOOLS_JOB_ID:-}" && -z "${SERVER_TOOLS_RUN_ID:-}" && -z "${SERVER_TOOLS_SCHEDULED_AT:-}" ]] || return 1
+    jq -cn --arg category "$1" --arg service "$2" --arg message "$3" --argjson code "$4" --argjson details "$5" \
+       '{category:$category,service:$service,message:$message,exit_code:$code,details:$details}'
+}
+output_publish_prepared() {
+    [[ "${RESET_TEST_PUBLISH_FAIL:-0}" == 0 ]] || return 1
+    printf '%s\n' "$1" >> "$RESET_PUBLISH_CAPTURE"
+}
+SINK
+publishing="$fixture/publish-reset.sh"
+(
+    exec 7>"$fixture/locks/job-debian-update.lock"
+    flock -n 7
+    if bash "$publishing" job debian-update --apply >/dev/null 2>&1; then exit 1; fi
+    [[ ! -e "$RESET_PUBLISH_CAPTURE" ]]
+)
+# Taking the generic job-run lock must not block a different registered job.
+(
+    exec 7>"$fixture/locks/job-job-run.lock"
+    flock -n 7
+    SERVER_TOOLS_JOB_ID=stale SERVER_TOOLS_RUN_ID=stale SERVER_TOOLS_SCHEDULED_AT=stale \
+        bash "$publishing" job debian-update --apply >/dev/null
+)
+jq -es 'length==1 and .[0].details.job_id=="debian-update" and .[0].details.run_status=="manual_reset"' "$RESET_PUBLISH_CAPTURE" >/dev/null
+if RESET_TEST_PUBLISH_FAIL=1 bash "$publishing" job debian-update --apply >/dev/null 2>&1; then exit 1; fi
+[[ $(wc -l < "$RESET_PUBLISH_CAPTURE") == 1 && ! -e "$RESET_CHECK_CAPTURE" ]]
+echo 'Real job-reset publisher, target lock, cleared run context and failed acknowledgement passed (offline).'

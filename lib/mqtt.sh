@@ -281,7 +281,15 @@ mqtt_build_event() {
          service:{name:$service},
          details:($details + {category:$category,message:$message,exit_code:$exit_code})}
         | project_db(3)
-        | if ($run_id | valid_device_id) and ($scheduled_at | valid_utc_time) and
+        | if $service == "job-run" and $details.run_status == "manual_reset" then
+            if $category == "info" and $exit_code == 0
+                and $run_id == "" and $scheduled_at == "" and $job_id == ""
+                and $details.manual_reset == true and $details.reason == "operator-override"
+                and ($details.job_id | type == "string" and length <= 128 and test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z"))
+                and ($details | keys == ["job_id","manual_reset","reason","run_status"])
+            then .db.job_id = $details.job_id
+            else error("INVALID_MANUAL_JOB_RESET") end
+          elif ($run_id | valid_device_id) and ($scheduled_at | valid_utc_time) and
              ($job_id | test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))
           then {job_id:$job_id,run_id:$run_id,scheduled_at:$scheduled_at} as $context
                | .details += $context | .db += $context
