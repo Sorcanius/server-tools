@@ -18,6 +18,7 @@ Usage:
   bash monitoring-reset.sh smart DEVICE_PATH [--apply]
   bash monitoring-reset.sh raid ARRAY_NAME [--apply]
   bash monitoring-reset.sh system reboot-required [--apply]
+  sudo bash monitoring-reset.sh reboot-diagnosis
   sudo bash monitoring-reset.sh check JOB_ID [--apply]
   sudo bash monitoring-reset.sh mount-check [--apply]
 
@@ -27,6 +28,7 @@ one explicit manual OK observation for the selected local object, regardless
 of its actual state or configuration. Defaults: active / warning.
 The check/mount-check commands instead run a real, one-time diagnostic job
 with lifecycle telemetry, without enabling it or repairing anything.
+The reboot-diagnosis command only displays local evidence; no MQTT publication.
 No repair or configuration change. A later real fault can be reported again.
 HELP
 }
@@ -258,6 +260,43 @@ choose_target() {
     fi
 }
 
+# Local read-only reboot diagnosis (decision 2026-12-30).
+reboot_diagnosis() {
+    local marker=/run/reboot-required packages=/run/reboot-required.pkgs
+    local kernel
+    printf '\n=== Neustart-Diagnose ===\n'
+    if [[ -e "$marker" ]]; then
+        printf 'Server-Tools: reboot_required=true (Datei %s vorhanden)\n' "$marker"
+        stat -c 'Letzte Änderung: %y' -- "$marker" || true
+        cat -- "$marker" || true
+    else
+        printf 'Server-Tools: reboot_required=false (Datei %s fehlt)\n' "$marker"
+    fi
+    printf '\nAnfordernde Pakete:\n'
+    if [[ -r "$packages" && -s "$packages" ]]; then
+        sort -u -- "$packages" || true
+    else
+        printf 'Keine Paketliste verfügbar; genauer Auslöser nicht dokumentiert.\n'
+    fi
+    printf '\nLaufender Kernel: '
+    uname -r
+    if command -v systemd-detect-virt >/dev/null && systemd-detect-virt --container --quiet; then
+        printf 'Container: laufender Kernel gehört zum Host.\n'
+    else
+        kernel=$(find /boot -maxdepth 1 -name 'vmlinuz-*' -printf '%f\n' 2>/dev/null | sort -V | tail -n 1) || kernel=
+        printf 'Neuester Kernel laut /boot (Versionssortierung): %s\n' "${kernel:-nicht ermittelbar}"
+    fi
+    if command -v needrestart >/dev/null; then
+        printf '\nneedrestart (nur Liste, keine Neustarts):\n'
+        if ! NEEDRESTART_MODE=l timeout 60s needrestart -b -r l; then
+            printf 'needrestart nicht vollständig ausführbar.\n' >&2
+        fi
+    else
+        printf '\nneedrestart nicht installiert.\n'
+    fi
+    printf '\nKeine Rückstellung oder Neustarts ausgeführt.\n'
+}
+
 interactive() {
     local selection selected_target selected_option chosen_kind answer preview service message details check_job
     local -a args
@@ -310,7 +349,11 @@ interactive() {
             continue
         fi
         if [[ "$chosen_kind" == system ]]; then
-            choose "Welcher Systemzustand?" 'Neustart erforderlich (reboot_required)' || continue
+            choose "Welcher Systemzustand?" 'Neustart erforderlich – Ursache prüfen' 'Neustart erforderlich – Monitoring zurücksetzen' || continue
+            if [[ "$selection" == 1 ]]; then
+                reboot_diagnosis
+                continue
+            fi
             selected_target=reboot-required
             selected_option=
         else
@@ -346,6 +389,11 @@ interactive() {
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
 if (( $# == 0 )) || [[ $# == 1 && $1 == --interactive ]]; then
     interactive
+    exit 0
+fi
+if [[ $1 == reboot-diagnosis ]]; then
+    (( $# == 1 )) || { usage >&2; exit 2; }
+    reboot_diagnosis
     exit 0
 fi
 if [[ $1 == mount-check ]]; then
