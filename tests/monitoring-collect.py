@@ -198,7 +198,7 @@ class Collect(unittest.TestCase):
             proc, sys_block, path, diskstats = self.rbd_fixture(Path(tmp))
             rows = c.collect_block_io(proc, sys_block)
             self.assertEqual(
-                [{k: v for k, v in row.items() if k not in ("rbd", "io_layer", "counter_generation")} for row in rows],
+                [{k: v for k, v in row.items() if k not in ("rbd", "io_layer", "counter_generation", "storage")} for row in rows],
                 c.parse_disks(diskstats, {"sda", "rbd0", "rbd1"}))
             self.assertNotIn("rbd", rows[0])
             self.assertEqual(rows[0]["io_layer"], "device_io")
@@ -225,6 +225,119 @@ class Collect(unittest.TestCase):
             metadata = c.collect_block_io(proc, sys_block)[1]["rbd"]
             self.assertEqual(metadata["namespace"], "example-namespace")
             self.assertIsNone(metadata["vmid_hint"])
+
+    def test_native_partition_and_topology(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc, sys_block, _, diskstats = self.rbd_fixture(root)
+            disk = sys_block / "sda"
+            (disk / "slaves").mkdir()
+            partition = disk / "sda1"
+            partition.mkdir()
+            (partition / "dev").write_text("8:1")
+            (partition / "partition").write_text("1")
+            dm = sys_block / "dm-0"
+            (dm / "slaves").mkdir(parents=True)
+            (dm / "slaves/sda1").symlink_to(partition)
+            (dm / "dm").mkdir()
+            (dm / "dm/name").write_text("example-swap")
+            (dm / "dev").write_text("253:0")
+            (dm / "diskseq").write_text("35")
+            (proc / "diskstats").write_text(diskstats +
+                "8 1 sda1 1 0 3 4 5 0 7 8 9 10 11\n"
+                "253 0 dm-0 1 0 3 4 5 0 7 8 9 10 11\n")
+            with patch.object(c, "swap_backings", return_value=({"253:0": {"device"}}, True)):
+                rows = {r["name"]: r for r in c.collect_block_io(proc, sys_block)}
+            self.assertEqual(rows["sda"]["io_layer"], "device_io")
+            self.assertEqual(rows["sda"]["storage"]["backing_devices"], [])
+            self.assertEqual(rows["sda"]["storage"]["swap_role"], "none")
+            self.assertEqual(rows["sda1"]["io_layer"], "logical_io")
+            self.assertEqual(rows["sda1"]["storage"]["backing_devices"], ["8:0"])
+            self.assertEqual(rows["sda1"]["storage"]["device_kind"], "partition")
+            self.assertTrue(rows["sda1"]["counter_generation"].startswith("partition:34:"))
+            self.assertEqual(rows["dm-0"]["storage"], dict(kernel_name="dm-0",
+                dm_name="example-swap", device_kind="stacked",
+                backing_devices=["8:1"], swap_role="device", mount_role=None))
+            self.assertEqual(rows["dm-0"]["read_bytes"], 1536)
+            self.assertEqual(c.block_metadata(dm, "253:0", {"253:0": {"file_backing"}}, True)["swap_role"], "file_backing")
+            self.assertEqual(c.block_metadata(dm, "253:0", {"253:0": {"device", "file_backing"}}, True)["swap_role"], "mixed")
+            self.assertIsNone(c.block_metadata(dm, "253:0", {}, False)["swap_role"])
+            self.assertIsNone(c.block_metadata(dm, "253:1", {}, True)["kernel_name"])
+
+    def test_active_zram_swap_is_additional_logical_io(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, sys_block, _, diskstats = self.rbd_fixture(Path(tmp))
+            zram = sys_block / "zram0"
+            zram.mkdir()
+            (zram / "dev").write_text("254:0")
+            (zram / "diskseq").write_text("50")
+            (zram / "slaves").mkdir()
+            (proc / "diskstats").write_text(diskstats +
+                "254 0 zram0 1 0 3 4 5 0 7 8 9 10 11\n")
+            with patch.object(c, "swap_backings", return_value=({}, True)):
+                self.assertNotIn("zram0", [r["name"] for r in c.collect_block_io(proc, sys_block)])
+            with patch.object(c, "swap_backings", return_value=({"254:0": {"device"}}, True)):
+                row = next(r for r in c.collect_block_io(proc, sys_block) if r["name"] == "zram0")
+            self.assertEqual(row["io_layer"], "logical_io")
+            self.assertEqual(row["storage"]["swap_role"], "device")
+
+    def test_swap_backing_roles_and_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / "swaps").write_text("Filename Type Size Used Priority\n"
+                "/dev/example partition 10 2 -2\n"
+                "/swap\\040file file 10 1 -3\n"
+                "/unreadable partition 10 0 -4\n")
+            original_stat = Path.stat
+            def mock_stat(path, *args, **kwargs):
+                if str(path) == "/dev/example":
+                    return SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=c.os.makedev(253, 0))
+                if str(path) == "/swap file":
+                    return SimpleNamespace(st_mode=stat.S_IFREG, st_dev=c.os.makedev(8, 1))
+                if str(path) == "/unreadable":
+                    raise PermissionError()
+                return original_stat(path, *args, **kwargs)
+            with patch.object(Path, "stat", mock_stat):
+                self.assertEqual(c.swap_backings(proc), ({"253:0": {"device"}, "8:1": {"file_backing"}}, False))
+            (proc / "swaps").write_text("Filename Type Size Used Priority\n")
+            self.assertEqual(c.swap_backings(proc), ({}, True))
+            (proc / "swaps").unlink()
+            self.assertEqual(c.swap_backings(proc), (None, False))
+
+    def test_cgroup_topology_keeps_local_scope_and_counters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cg = root / "cg"
+            cg.mkdir()
+            (cg / "io.stat").write_text("253:0 rbytes=1 wbytes=2 rios=3 wios=4\n"
+                                        "8:0 rbytes=0 wbytes=0 rios=0 wios=0")
+            sysdev = root / "dev"
+            sysdev.mkdir()
+            dm = root / "dm-0"
+            (dm / "slaves").mkdir(parents=True)
+            (dm / "dev").write_text("253:0")
+            (dm / "dm").mkdir()
+            (dm / "dm/name").write_text("example")
+            disk = root / "sda"
+            disk.mkdir()
+            (disk / "dev").write_text("8:0")
+            (dm / "slaves/sda").symlink_to(disk)
+            (sysdev / "253:0").symlink_to(dm)
+            (root / "proc/self").mkdir(parents=True)
+            (root / "proc/self/mountinfo").write_text("1 0 253:0 / / rw - ext4 /dev/example rw\n")
+            with patch.object(c, "swap_backings") as swaps:
+                rows = c.collect_cgroup_io(cg, sysdev, root / "proc")
+            swaps.assert_not_called()
+            self.assertEqual(rows[0]["name"], "253:0")
+            self.assertEqual(rows[0]["storage"]["kernel_name"], "dm-0")
+            self.assertEqual(rows[0]["storage"]["backing_devices"], ["8:0"])
+            self.assertIsNone(rows[0]["storage"]["swap_role"])
+            self.assertEqual(rows[0]["storage"]["mount_role"], "root")
+            self.assertEqual(rows[1]["storage"]["mount_role"], "none")
+            self.assertEqual(rows[0]["io_layer"], "device_io")
+            self.assertEqual(rows[0]["read_bytes"], 1)
+            self.assertIsNone(rows[1]["storage"]["kernel_name"])
+            self.assertEqual(rows[1]["read_bytes"], 0)
 
     def test_rbd_partial_unverified_and_race(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -287,7 +400,7 @@ class Collect(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "io.stat").write_text(text)
-            rows = c.collect_cgroup_io(root)
+            rows = c.collect_cgroup_io(root, root / "missing-sysfs", root / "missing-proc")
             st = root.stat()
             generation = f"cgroup:{st.st_dev}:{st.st_ino}"
             self.assertEqual(rows[0], {
@@ -297,6 +410,7 @@ class Collect(unittest.TestCase):
                 "read_ms": None, "write_ms": None, "in_flight": None,
                 "io_ms": None, "weighted_io_ms": None, "io_layer": "device_io",
                 "counter_generation": generation,
+                "storage": dict(kernel_name=None, dm_name=None, device_kind=None, backing_devices=None, swap_role=None, mount_role=None),
             })
             self.assertEqual(rows[1]["read_bytes"], 2**64 - 1)
             self.assertEqual(rows[1]["write_ops"], 0)
@@ -366,7 +480,7 @@ class Collect(unittest.TestCase):
 
     def test_mount(self):
         self.assertEqual(list(c.mounts(r"1 0 8:1 / /foo\040bar rw - ext4 /dev/sda rw", {"ext4"})),
-                         [("/foo bar", "ext4", "/dev/sda", False)])
+                         [("/foo bar", "ext4", "/dev/sda", False, 8, 1)])
 
     def test_filesystem_violation_threshold_and_target(self):
         mount = "1 0 8:1 / /example rw - ext4 /dev/sda rw"
@@ -376,6 +490,7 @@ class Collect(unittest.TestCase):
         with patch.object(Path, 'read_text', return_value=mount), patch.object(c, 'cmd', return_value=result):
             data, problems, status = c.filesystem('system', {'filesystem_types': '["ext4"]'}, limits)
         self.assertEqual(status, 'ok')
+        self.assertEqual((data['filesystems'][0]['major'], data['filesystems'][0]['minor']), (8, 1))
         self.assertEqual(problems, [
             dict(metric='filesystem_used_percent', severity='error', value=92, threshold=90, target='/example'),
             dict(metric='inode_used_percent', severity='critical', value=97, threshold=95, target='/example')])

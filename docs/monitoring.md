@@ -254,7 +254,7 @@ All block rows in `details.block_io` and the existing JSON-serialized
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `name` | string | System block name; cgroup uses canonical decimal `major:minor` without resolving a host-side name |
+| `name` | string | System block name; cgroup uses canonical decimal `major:minor`; optional names are separate metadata |
 | `major`, `minor` | integer | Local kernel block-device number |
 | `read_bytes`, `write_bytes` | nonnegative integer | Cumulative bytes; diskstats sectors × 512 or cgroup `rbytes`/`wbytes` directly |
 | `read_ops`, `write_ops` | nonnegative integer | Cumulative operations; cgroup `rios`/`wios` |
@@ -262,6 +262,7 @@ All block rows in `details.block_io` and the existing JSON-serialized
 | `io_layer` | string | Accounting layer, defined below |
 | `counter_generation` | string or null | Local counter-generation hint, defined below |
 | `rbd` | optional object | Existing kernel RBD mapping metadata; not synthesized from cgroup device numbers |
+| `storage` | object or null | Optional local storage topology and usage markers, described below |
 
 Identity remains on the event: `system.device_id` / `db.device_id` (durable UUID),
 `system.hostname` / `db.hostname`, FQDN, and the observation's `boot_id`.
@@ -273,8 +274,9 @@ Accounting layers:
 - `device_io`: regular system block devices and every visible LXC cgroup
   block device, including a container's RBD-backed device. On a standard
   Linux system RBD is also a device of that system.
-- `logical_io`: additional stacked system devices matching `dm-N` or `mdN`;
-  loop/ram/zram devices remain excluded.
+- `logical_io`: additional stacked system devices matching `dm-N` or `mdN`,
+  partition counters, and otherwise excluded loop/ram/zram devices if explicitly
+  observed as active swap block devices. Other loop/ram/zram devices remain excluded.
 - `proxmox_guest_io`: RBD devices on a Proxmox host whose mapping is not
   confirmed as a snapshot. This is a candidate accounting layer, not a
   confirmed guest assignment. The existing RBD metadata and its verification
@@ -285,9 +287,12 @@ Accounting layers:
 Different layers can describe the same underlying I/O; the counters are not
 independent amounts to sum across host and guest or stacked devices.
 
-On native block devices `counter_generation` is `diskseq:<decimal>` when
+On native whole block devices `counter_generation` is `diskseq:<decimal>` when
 the device number and disk sequence match before and after the sample, else
-null. In cgroups it is `cgroup:<st_dev>:<st_ino>` from the visible root before
+null. For partitions it is `partition:<parent_diskseq>:<st_dev>:<st_ino>`
+when the parent sequence and partition sysfs directory identity agree at the
+sample endpoints; otherwise null. This is a local lifetime hint, not an
+immutable identity. In cgroups it is `cgroup:<st_dev>:<st_ino>` from the visible root before
 and after reading io.stat. This identifies the cgroup accounting lifetime,
 not an immutable physical device; cgroup inode or block-number reuse is
 not fully detectable. Generation values are strings, scoped to the emitting
@@ -312,6 +317,56 @@ printf '{}\n' | runuser -u server-tools -- env SERVER_TOOLS_MONITORING_PROFILE=l
 Offline tests: `python3 -B tests/monitoring-collect.py`,
 `python3 -B tests/scheduler-launch-check.py`, `python3 -B tests/scheduler-config.py`
 and `bash tests/mqtt-contract.sh`.
+
+## Storage topology and swap accounting (decision 2026-12-30, time unknown)
+
+The existing IO, filesystem and memory collectors stay independent. No new
+job, MQTT topic, counter sampling cadence, DB projection column, privilege or
+state file is introduced. Existing whole-device counters and Cgroup counters
+are preserved. Additional native partition rows use `io_layer=logical_io`,
+so consumers must select the desired accounting layer rather than sum every
+row. The same applies to a directly observed loop/ram/zram swap block device.
+
+Each block row can carry a `storage` object within the existing `block_io`
+array. Its metadata is best effort, not an atomic inventory or a stable
+global identity:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `kernel_name` | string or null | Locally visible sysfs block name (not a replacement for `name`) |
+| `dm_name` | string or null | Device-mapper name if readable |
+| `device_kind` | string or null | `disk`, `stacked`, or `partition`, derived from sysfs |
+| `backing_devices` | array of `major:minor` strings or null | Immediate lower-layer devices from sysfs slaves, or the parent of a partition; empty array means no dependencies observed, null means unavailable |
+| `mount_role` | string or null | `root`, `mounted`, or `none` for an exact match in the collector's own mount namespace; null if unavailable or ambiguous |
+| `swap_role` | string or null | `device` for an active dedicated swap block device, `file_backing` for a matched backing filesystem of a swap file, `mixed` for both, `none` for no exact match in a fully resolved system swap list; null if not ascertainable |
+
+The collector reads selected sysfs attributes and mountinfo as its existing
+unprivileged account. On a system it resolves active `/proc/swaps` entries
+using metadata-only stat calls. A swap file's filesystem is not a dedicated
+swap block device, and a negative exact match does not imply absence of
+swap on underlying devices. The immediate dependencies can overlap among
+rows; never count a device and its lower layers as independent I/O.
+If the storage identity is unstable during native counter capture, metadata
+is null. In a container only sysfs entries for already observed cgroup
+device numbers are queried; host-wide counters and host swap tables are
+never used. A container's local mount match may still be available even when
+sysfs metadata is inaccessible. Container `swap_role` remains null: an
+authoritative host-side assignment requires matching the actual host, time
+and device identity. No mapping is inferred from a device name.
+
+`monitoring-filesystem` adds integer `major` and `minor` (or null when
+unavailable) to each existing `filesystems` item from mountinfo. A filesystem
+device number can be virtual and need not correspond to a block row. Existing
+filesystem type configuration and source path redaction remain unchanged.
+
+IO pressure remains the existing system or cgroup `io_psi`, not a per-device
+or swap-specific measurement. `monitoring-memory` already exposes
+`memory_psi`, `swap_in_pages` and `swap_out_pages` from system vmstat or
+cgroup memory.stat when supplied by the kernel. These count logical pages
+and are not equivalent to actual block-device bytes (e.g. swap files or
+compressed swap); page size is available from `monitoring-inventory`.
+Unsupported cgroup diskstats timings, swap page counters and pressure
+remain null, never synthesized.
 
 ## Kernel RBD mapping metadata (decision 2026-12-23)
 

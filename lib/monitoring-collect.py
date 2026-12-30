@@ -251,39 +251,202 @@ def system_io_layer(name, profile, metadata):
     return "device_io"
 
 
+def device_number(value):
+    if value is None or not re.fullmatch(r"[0-9]+:[0-9]+", value):
+        return None
+    major, minor = map(int, value.split(":"))
+    return f"{major}:{minor}"
+
+
+def stat_device(number):
+    return f"{os.major(number)}:{os.minor(number)}"
+
+
+def swap_backings(proc):
+    """Only call at system scope; never infer host swap from inside a container."""
+    text = optional(lambda: (proc / "swaps").read_text())
+    if text is None:
+        return None, False
+    lines = text.splitlines()
+    if not lines or lines[0].split()[:2] != ["Filename", "Type"]:
+        return None, False
+    found, complete = {}, True
+    for line in lines[1:]:
+        fields = line.split()
+        if len(fields) != 5:
+            complete = False
+            continue
+        path, kind = unescape_mount(fields[0]), fields[1]
+        entry = optional(lambda: Path(path).stat()) if path.startswith("/") else None
+        if entry is None:
+            complete = False
+            continue
+        if kind == "partition" and stat.S_ISBLK(entry.st_mode):
+            dev, role = stat_device(entry.st_rdev), "device"
+        elif kind == "file" and stat.S_ISREG(entry.st_mode):
+            dev, role = stat_device(entry.st_dev), "file_backing"
+        else:
+            complete = False
+            continue
+        found.setdefault(dev, set()).add(role)
+    return found, complete
+
+
+def mount_roles(proc):
+    """Match only the mount's actual kernel device number, not its source name."""
+    text = optional(lambda: (proc / "self/mountinfo").read_text())
+    if text is None:
+        return None
+    result, roots = {}, set()
+    for line in text.splitlines():
+        fields = line.split(" - ", 1)[0].split()
+        if len(fields) < 6 or device_number(fields[2]) is None:
+            return None
+        dev = device_number(fields[2])
+        if fields[4] == "/":
+            roots.add(dev)
+        result[dev] = "mounted"
+    if len(roots) != 1:
+        return None
+    result[roots.pop()] = "root"
+    return result
+
+
+def mount_role(roles, dev):
+    return roles.get(dev, "none") if roles is not None else None
+
+
+def block_path_identity(path):
+    resolved = path.resolve(strict=True)
+    st = resolved.stat()
+    dev = device_number(sysfs_text(resolved / "dev"))
+    if dev is None:
+        raise ValueError("Block device number unavailable")
+    return resolved, st.st_dev, st.st_ino, dev, sysfs_uint(resolved / "diskseq")
+
+
+def backing_devices(path, partition):
+    """Immediate dependencies only; never guess relationships from names."""
+    if partition:
+        dev = device_number(sysfs_text(path.parent / "dev"))
+        return [dev] if dev is not None else None
+    try:
+        children = list((path / "slaves").iterdir())
+    except OSError:
+        return None
+    values = [device_number(sysfs_text(child / "dev")) for child in children]
+    return sorted(set(values)) if all(v is not None for v in values) else None
+
+
+def block_metadata(path, expected, swaps=None, complete=False):
+    """Best-effort identity/topology, independent of successful counter capture."""
+    empty = dict(kernel_name=None, dm_name=None, device_kind=None,
+                 backing_devices=None, swap_role=None)
+    before = optional(lambda: block_path_identity(path))
+    if before is None or before[3] != expected:
+        return empty
+    resolved = before[0]
+    partition = sysfs_uint(resolved / "partition") is not None
+    backing = backing_devices(resolved, partition)
+    dm_name = sysfs_text(resolved / "dm/name")
+    after = optional(lambda: block_path_identity(path))
+    if before != after:
+        return empty
+    role = None
+    if swaps is not None:
+        roles = swaps.get(expected, set())
+        if roles == {"device"}:
+            role = "device"
+        elif roles == {"file_backing"}:
+            role = "file_backing"
+        elif roles:
+            role = "mixed"
+        elif complete:
+            role = "none"
+    return dict(kernel_name=resolved.name, dm_name=dm_name,
+                device_kind="partition" if partition else
+                            ("stacked" if backing else "disk" if backing == [] else None),
+                backing_devices=backing, swap_role=role)
+
+
+def native_block_paths(sys_block, swaps):
+    """Preserve existing whole-device selection; add partition counters separately."""
+    paths, extra = {}, set()
+    for path in sys_block.iterdir():
+        name = path.name
+        if name.startswith(("loop", "ram", "zram")):
+            # RAM-backed swap is not normal disk I/O, but its own counters are useful.
+            if not swaps or "device" not in swaps.get(sysfs_text(path / "dev"), set()):
+                continue
+            extra.add(name)
+        paths[name] = path
+        # The kernel exposes partitions as children of the whole-device directory.
+        children = optional(lambda: list(path.iterdir())) or []
+        for child in children:
+            if sysfs_uint(child / "partition") is not None:
+                paths[child.name] = child
+                extra.add(child.name)
+    return paths, extra
+
+
+def native_generation(path, partition=False):
+    if not partition:
+        token = disk_token(path)
+        if token is None:
+            return None
+        return token[0], "diskseq:" + token[1] if token[1] is not None else None
+    # A parent disk sequence alone cannot identify a deleted/recreated partition.
+    identity = optional(lambda: block_path_identity(path))
+    if identity is None:
+        return None
+    parent_seq = sysfs_uint(identity[0].parent / "diskseq")
+    generation = (f"partition:{parent_seq}:{identity[1]}:{identity[2]}"
+                  if parent_seq is not None else None)
+    return identity[3], generation
+
+
 def collect_block_io(proc, sys_block, profile="unknown"):
-    names = {p.name for p in sys_block.iterdir()
-             if not p.name.startswith(("loop", "ram", "zram"))}
-    # Bracket diskstats with generation checks for each whole block device.
-    # Preserve the counter row even when its generation is unavailable.
-    rbd = {name: read_rbd(sys_block / name) for name in sorted(names)
+    swaps, complete = swap_backings(proc)
+    mount_info = mount_roles(proc)
+    paths, extra = native_block_paths(sys_block, swaps)
+    # Bracket counter capture with generation checks; metadata is optional.
+    rbd = {name: read_rbd(path) for name, path in paths.items()
            if re.fullmatch(r"rbd[0-9]+", name)}
-    tokens = {name: rbd[name][0] if name in rbd else disk_token(sys_block / name)
-              for name in names}
-    disks = parse_disks((proc / "diskstats").read_text(), names)
+    partitions = {name for name in extra if sysfs_uint(paths[name] / "partition") is not None}
+    tokens = {name: native_generation(path, name in partitions)
+              for name, path in paths.items()}
+    metadata = {name: block_metadata(path, tokens[name][0], swaps, complete)
+                for name, path in paths.items() if tokens[name] is not None}
+    disks = parse_disks((proc / "diskstats").read_text(), paths)
     for row in disks:
         name = row["name"]
+        path = paths[name]
+        expected = f'{row["major"]}:{row["minor"]}'
         token = tokens[name]
-        current = disk_token(sys_block / name)
-        matched = token is not None and token == current and token[0] == f'{row["major"]}:{row["minor"]}'
-        row["counter_generation"] = ("diskseq:" + token[1]
-                                     if matched and token[1] is not None else None)
-        metadata = None
+        current = native_generation(path, name in partitions)
+        matched = token is not None and token == current and token[0] == expected
+        row["counter_generation"] = token[1] if matched else None
+        row["storage"] = metadata.get(name) if matched else None
+        if row["storage"] is not None:
+            row["storage"]["mount_role"] = mount_role(mount_info, expected)
+        rbd_metadata = None
         if name in rbd:
-            _, metadata = rbd[name]
-            if not matched:
-                metadata = empty_rbd()
-            elif not any(metadata[key] is not None for key in RBD_FIELDS):
-                # A known local generation alone does not identify a Ceph image.
+            rbd_token, rbd_metadata = rbd[name]
+            # RBD mapping attributes must describe the same generation as counters.
+            if not matched or rbd_token is None or (
+                    rbd_token[0], "diskseq:" + rbd_token[1] if rbd_token[1] is not None else None) != token:
+                rbd_metadata = empty_rbd()
+            elif not any(rbd_metadata[key] is not None for key in RBD_FIELDS):
                 pass
             elif token[1] is None:
-                metadata["status"] = "unverified"
-            elif all(metadata[key] is not None for key in RBD_FIELDS):
-                metadata["status"] = "ok"
+                rbd_metadata["status"] = "unverified"
+            elif all(rbd_metadata[key] is not None for key in RBD_FIELDS):
+                rbd_metadata["status"] = "ok"
             else:
-                metadata["status"] = "partial"
-            row["rbd"] = metadata
-        row["io_layer"] = system_io_layer(name, profile, metadata)
+                rbd_metadata["status"] = "partial"
+            row["rbd"] = rbd_metadata
+        row["io_layer"] = "logical_io" if name in extra else system_io_layer(name, profile, rbd_metadata)
+
     return disks
 
 
@@ -322,11 +485,15 @@ def parse_cgroup_io(text):
     return result
 
 
-def collect_cgroup_io(cgroup):
+def collect_cgroup_io(cgroup, sys_dev_block=Path("/sys/dev/block"), proc=PROC):
     # The visible cgroup root identifies the container's aggregate accounting,
     # not the host block device. Check that the root survives the measurement.
     before = cgroup.stat()
     rows = parse_cgroup_io((cgroup / "io.stat").read_text())
+    mount_info = mount_roles(proc)
+    for row in rows:
+        row["storage"] = block_metadata(sys_dev_block / row["name"], row["name"])
+        row["storage"]["mount_role"] = mount_role(mount_info, row["name"])
     after = cgroup.stat()
     if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
         raise ValueError("Cgroup changed during I/O collection")
@@ -373,7 +540,9 @@ def mounts(text, types):
         left, right = line.split(" - ", 1)
         a, b = left.split(), right.split()
         if b[0] in types:
-            yield unescape_mount(a[4]), b[0], unescape_mount(b[1]), "ro" in a[5].split(",")
+            dev = device_number(a[2])
+            major, minor = map(int, dev.split(":")) if dev is not None else (None, None)
+            yield unescape_mount(a[4]), b[0], unescape_mount(b[1]), "ro" in a[5].split(","), major, minor
 
 
 def filesystem(sc, settings, thresholds):
@@ -381,10 +550,10 @@ def filesystem(sc, settings, thresholds):
     if not isinstance(types, list) or not all(isinstance(t, str) and re.fullmatch(r"[a-zA-Z0-9._-]+", t) for t in types):
         raise ConfigurationError("Invalid filesystem_types")
     rows, problems, partial = [], [], False
-    for target, fstype, source, readonly in mounts((PROC / "self/mountinfo").read_text(), set(types)):
+    for target, fstype, source, readonly, major, minor in mounts((PROC / "self/mountinfo").read_text(), set(types)):
         # No source paths for network filesystems (may contain credentials).
         row = dict(mountpoint=target, fstype=fstype, source=source if fstype not in NETWORK_FS else None,
-                   read_only=readonly, status="unknown")
+                   read_only=readonly, major=major, minor=minor, status="unknown")
         try:
             # Separate bounded process: a remote or broken mount must not stall other jobs.
             result = cmd(["/usr/bin/stat", "-f", "-c", "%S %b %f %a %c %d", "--", target], 2)
