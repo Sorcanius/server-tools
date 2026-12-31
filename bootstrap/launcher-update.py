@@ -19,6 +19,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
 import config as cfg
+import monitoring_inventory
 
 STATE = Path('/var/lib/server-tools/bootstrap')
 LOCKS = Path('/run/server-tools/locks')
@@ -207,6 +208,11 @@ def main():
             print('Launcher and configuration library updated: ' + str(LAUNCHER))
         elif sys.argv[1] == 'manual':
             print('Launcher and configuration library already current')
+        if sys.argv[1] == 'manual':
+            try:
+                monitoring_inventory.save_launcher()
+            except (OSError, ValueError, KeyError, cfg.ConfigError):
+                print('server-tools: launcher inventory evidence unavailable', file=sys.stderr)
     except UpdateError as exc:
         print('server-tools: launcher update failed: ' + str(exc), file=sys.stderr)
         return 1

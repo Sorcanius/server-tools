@@ -20,7 +20,7 @@ Einstieg: [`run.sh`](run.sh), installiert unter `/opt/server-tools/jobs/monitori
 ## Datenquelle und Verarbeitung
 
 - `systemctl is-system-running` (2 s) und `systemctl list-units --state=failed --no-legend --plain --no-pager --full` (3 s): Systemzustand, Anzahl und Namen fehlgeschlagener Units.
-- `timedatectl show -p NTPSynchronized --value` (2 s): nur auf Systemen, nicht im Container. `/run/reboot-required`: Existenz des Neustartmarkers; `/proc/uptime`: Uptime in ganzen Sekunden.
+- `timedatectl show -p NTPSynchronized --value` (2 s): nur auf Systemen, nicht im Container. `/run/reboot-required`: Existenz und Änderungszeit des Neustartmarkers, validierte Paketliste aus /run/reboot-required.pkgs; `/proc/uptime`: Uptime in ganzen Sekunden.
 - Failed Units bzw. degraded (ohne konkrete Namensliste) führen zu error, ein vorhandener Neustartmarker zu warning. Keine lokale Störungsmeldung allein wegen fehlender NTP-Synchronisation. Kein Neustart oder reset-failed.
 
 ## Konfiguration
@@ -35,7 +35,7 @@ Der Runner übergibt die effektive Einstellung über `SERVER_TOOLS_FAILED_UNITS`
 
 ## Ausgabe und Auswertung
 
-MQTT: `home/device/server-tools/monitoring-system/<category>/<fqdn>` (Schema 2, DB-Projektion Version 3 bei neuen Ereignissen). `systemd_state`, `failed_units`, `failed_unit_names`, `time_synchronized`, `reboot_required`, `uptime_s`; deaktivierte pauschale Prüffelder sind null, nicht künstlich fehlerfrei. `violations` enthält `failed_units` bzw. `reboot_required`.
+MQTT: `home/device/server-tools/monitoring-system/<category>/<fqdn>` (Schema 2, DB-Projektion Version 3 bei neuen Ereignissen). `systemd_state`, `failed_units`, `failed_unit_names`, `time_synchronized`, `reboot_required`, `reboot_evidence` (Markerzeit, Paketnamen oder null), `uptime_s`; deaktivierte pauschale Prüffelder sind null, nicht künstlich fehlerfrei. `violations` enthält `failed_units` bzw. `reboot_required`.
 
 Die höchste aktive Verletzung bestimmt die Kategorie; ohne Verletzung ist eine vollständige Beobachtung `info`, eine unvollständige `unknown`. `collection_status`, `scope`, `interval_seconds` und `violations` dienen zur Einordnung; fehlende Werte sind nicht als Nullmessung zu verstehen. Die Grenzwerte bzw. Zustandsregeln werden pro Beobachtung ausgewertet, ohne zeitliche Eskalation vor Ort.
 

@@ -21,7 +21,7 @@ Einstieg: [`run.sh`](run.sh), installiert unter `/opt/server-tools/jobs/monitori
 
 Benötigt smartmontools (smartctl) und Zugriff auf die physischen Geräte auf einem unterstützten Nicht-Container-System. Je Gerät wird read-only `smartctl --json=o -x -n standby,0 <Gerät>` mit 8 s Timeout verwendet; Blockgeräte und explizite NVMe-Controller werden akzeptiert. Kein automatischer Scan, keine Self-Tests oder Datenträgeränderungen. Standby-Schutz gilt nur, soweit Laufwerk/Bridge ihn unterstützen; vor Aktivierung prüfen.
 
-Gemeldeter SMART-Health-Fehler oder aktiver NVMe Critical Warning: critical; aktueller ATA-Pre-Failure-Threshold, pending/uncorrectable sectors: warning (soweit nicht schon ein anderer Health-Verstoß erfasst wurde). Temperatur, Betriebsstunden, Verschleiß und sonstige historische Zähler sind Diagnosewerte, ohne lokale Zusatzschwellen. Fehlende Werte bleiben unbekannt.
+Gemeldeter SMART-Health-Fehler oder aktiver NVMe Critical Warning: critical; aktueller ATA-Pre-Failure-Threshold, pending/uncorrectable sectors: warning (soweit nicht schon ein anderer Health-Verstoß erfasst wurde). Temperatur wird anhand lokaler Overrides, Herstellergrenzen bzw. konfigurierbarer typbezogener Fallbacks bewertet. Betriebsstunden, Verschleiß und sonstige historische Zähler bleiben Diagnosewerte. Fehlende Werte bleiben unbekannt.
 
 ## Konfiguration
 
@@ -31,11 +31,13 @@ Gemeldeter SMART-Health-Fehler oder aktiver NVMe Critical Warning: critical; akt
 smart_devices='["/dev/nvme0n1","/dev/disk/by-id/ata-example"]'
 ```
 
+Grenzwertpriorität, Standardwerte, lokale Overrides und Datenträgeridentität: [Monitoring](../../docs/monitoring.md#smart-temperature-and-static-identity).
+
 Default `[]`: periodischer Job automatisch aus (auch mit enabled=true). Profil lxc deaktiviert SMART standardmäßig. Kein Paket wird vom Job installiert. Stabilen Gerätepfad mit lokal geprüfter Identität auswählen.
 
 ## Ausgabe und Auswertung
 
-MQTT: `home/device/server-tools/monitoring-smart/<category>/<fqdn>` (Schema 2, DB-Projektion Version 3 bei neuen Ereignissen). `disks`: Pfad, status/passed, Modell/Firmware/Typ/Protokoll, Kapazitäten in Bytes, Temperatur(en) und gemeldete Limits, Betriebsstunden, endurance/spare, Reallocated/Pending/Uncorrectable, NVMe-Warnung, Medien-/Fehlerzähler und weitere typisierte optionale Felder. `violations`: `smart_health` bzw. `smart_sectors`. Keine Seriennummer oder rohen Logs. Expliziter manueller Leerlauf sendet not_configured und ein leeres Array. [Vollständige SMART-Feldbeschreibung](../../docs/monitoring.md#smart-monitoring).
+MQTT: `home/device/server-tools/monitoring-smart/<category>/<fqdn>` (Schema 2, DB-Projektion Version 3 bei neuen Ereignissen). `disks`: Pfad, status/passed, Modell/Firmware/Typ/Protokoll, Kapazitäten in Bytes, Temperatur(en) und gemeldete Limits, Betriebsstunden, endurance/spare, Reallocated/Pending/Uncorrectable, NVMe-Warnung, Medien-/Fehlerzähler und weitere typisierte optionale Felder. `violations`: `smart_health` bzw. `smart_sectors`. Zusätzlich `smart_temperature_c`, effektive Temperaturgrenzen und Datenträger-/Metadatenidentität. Seriennummern nur in der geschützten statischen Inventur, keine rohen Logs. Expliziter manueller Leerlauf sendet not_configured und ein leeres Array. [Vollständige SMART-Feldbeschreibung](../../docs/monitoring.md#smart-monitoring).
 
 Die höchste aktive Verletzung bestimmt die Kategorie; ohne Verletzung ist eine vollständige Beobachtung `info`, eine unvollständige `unknown`. `collection_status`, `scope`, `interval_seconds` und `violations` dienen zur Einordnung; fehlende Werte sind nicht als Nullmessung zu verstehen. Die Grenzwerte bzw. Zustandsregeln werden pro Beobachtung ausgewertet, ohne zeitliche Eskalation vor Ort.
 

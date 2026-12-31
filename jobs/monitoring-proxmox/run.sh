@@ -44,4 +44,10 @@ case "$rc" in
         exit 1 ;;
 esac
 category=$(jq -er '.category' <<< "$details")
-monitoring_publish "$publish_mode" "$category" "$service" "Proxmox observation" 0 "$details"
+if [[ "$mode" == storage ]] && jq -e '.ha_config_observed_epoch_s != null' <<< "$details" >/dev/null; then
+    event=$(output_build_event "$category" "$service" "Proxmox observation" 0 "$details") || exit 1
+    output_publish_prepared "$event" || exit 1
+    /usr/bin/python3 -I -B "$repo/jobs/monitoring-proxmox/collect.py" ack-ha         "$(jq -er '.ha_config_observed_epoch_s' <<< "$details")"
+else
+    monitoring_publish "$publish_mode" "$category" "$service" "Proxmox observation" 0 "$details"
+fi

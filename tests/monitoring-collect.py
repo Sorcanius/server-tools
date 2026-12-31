@@ -806,6 +806,107 @@ class Collect(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(c.ConfigurationError):
                 c.smart("system", {"smart_devices": value}, {})
 
+    def test_temperature_precedence_and_exact_thresholds(self):
+        defaults = c.SMART_DEFAULTS
+        row = dict(device="/dev/sda", drive_type="hdd", temperature_warning_threshold_c=68,
+                   temperature_critical_threshold_c=71)
+        limits, source = c.effective_temperature(row, {}, defaults)
+        self.assertEqual((limits, source), (dict(warning=58, error=68, critical=71), "manufacturer_two_limits"))
+        row["temperature_warning_threshold_c"] = None
+        self.assertEqual(c.effective_temperature(row, {}, defaults)[0], dict(warning=51, error=61, critical=71))
+        row["temperature_critical_threshold_c"] = None
+        self.assertEqual(c.effective_temperature(row, {}, defaults)[0], defaults["hdd"])
+        row["drive_type"] = None
+        self.assertEqual(c.effective_temperature(row, {}, defaults), (None, "unknown"))
+        override = dict(warning=48, error=58, critical=68)
+        self.assertEqual(c.effective_temperature(row, {"/dev/sda": override}, defaults), (override, "local_override"))
+        for value, level in ((47, None), (48, "warning"), (58, "error"), (68, "critical")):
+            problems = c.violations({"smart_temperature_c": value}, {"smart_temperature_c": override})
+            self.assertEqual(problems[0]["severity"] if problems else None, level)
+        for invalid in (dict(warning=50, error=40, critical=70), dict(warning=True, error=60, critical=70)):
+            with self.assertRaises(ValueError):
+                c.validate_temperature_limits(invalid)
+        self.assertEqual(c.validate_temperature_limits(dict(warning=None, error=None, critical=None)),
+                         dict(warning=None, error=None, critical=None))
+
+    def test_smart_identity_and_snapshot(self):
+        row = dict(device="/dev/sda", model="Disk example", manufacturer="Vendor", status="ok")
+        a = c.stable_disk_identity({"wwn": {"naa": 5, "oui": 123, "id": 456}, "serial_number": "SN-example"}, row)
+        b = c.stable_disk_identity({"wwn": {"naa": 5, "oui": 123, "id": 456}}, dict(row, device="/dev/sdb"))
+        self.assertEqual(a[:2], b[:2])
+        self.assertEqual(a[1], "hardware")
+        row.update(disk_identity=a[0], identity_quality=a[1], _inventory={"serial_number": a[2]})
+        data = c.smart_metadata([row], ["/dev/sda"], "ok")
+        self.assertEqual(data["disks"][0]["serial_number"], "SN-example")
+        self.assertEqual(data["disks"][0]["disk_metadata_id"], row["disk_metadata_id"])
+        self.assertNotIn("_inventory", row)
+        self.assertNotIn("serial_number", row)
+        with patch.object(c.inv, "read_state", return_value=data):
+            self.assertEqual(c.cached_smart_inventory(["/dev/sda"])["status"], "ok")
+            self.assertEqual(c.cached_smart_inventory(["/dev/sdb"])["status"], "unknown")
+
+    def test_reboot_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker, pkgs = Path(tmp) / "marker", Path(tmp) / "pkgs"
+            marker.touch()
+            pkgs.write_text("libc6\nlinux-image-amd64\nlibc6\n")
+            result = c.reboot_evidence(marker, pkgs)
+            self.assertEqual(result["packages"], ["libc6", "linux-image-amd64"])
+            self.assertIsNotNone(result["marker_mtime"])
+            pkgs.write_text("private arbitrary text")
+            self.assertIsNone(c.reboot_evidence(marker, pkgs)["packages"])
+            pkgs.unlink()
+            self.assertIsNone(c.reboot_evidence(marker, pkgs)["packages"])
+
+    def test_launcher_observation_freshness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            public = Path(tmp)
+            (public / "revision").write_text("abc")
+            (public / "branch").write_text("development")
+            value = dict(status="current", revision="abc", branch="development",
+                         boot_id="boot", observed_epoch_s=100)
+            with patch.object(c.inv, "read_state", return_value=value), patch.object(c.inv, "boot_id", return_value="boot"):
+                self.assertEqual(c.inv.current_launcher(public, 101)["status"], "current")
+                self.assertEqual(c.inv.current_launcher(public, 7301)["status"], "unknown")
+                (public / "branch").write_text("testing")
+                self.assertEqual(c.inv.current_launcher(public, 101)["status"], "unknown")
+
+    def test_io_journal_cursor_and_events(self):
+        m = c.io_events
+        boot = "a" * 32
+        def row(cursor, message, ts):
+            return {"__CURSOR": cursor, "__REALTIME_TIMESTAMP": str(ts), "_BOOT_ID": boot,
+                    "MESSAGE": message}
+        old = row("old", "I/O error, dev sda", 1000000)
+        first = row("one", "I/O error, dev sdb", 2000000)
+        second = row("two", "EXT4-fs (sdb): Remounting filesystem read-only", 2000000)
+        state = dict(boot=boot, since=1500000, cursor=None, gap=False)
+        events, checkpoint, status, reason = m.scan(state, [old, first, second], boot)
+        self.assertEqual((status, reason, checkpoint["cursor"]), ("ok", None, "two"))
+        self.assertEqual([x["target"] for x in events], ["sdb", "sdb"])
+        self.assertNotEqual(events[0]["event_id"], events[1]["event_id"])
+        self.assertEqual(events[0]["started_at"], events[0]["ended_at"])
+        self.assertEqual(events[0]["severity"], "warning")
+        self.assertEqual(m.scan(state, [old, first, second], boot)[0], events)
+        self.assertEqual(m.scan(checkpoint, [second], boot)[0], [])
+        self.assertEqual(m.scan(checkpoint, [first], boot)[2:], ("partial", "journal_gap"))
+        with patch.object(m, "MAX_EVENTS", 1):
+            partial = m.scan(state, [first, second], boot)
+            self.assertEqual(partial[1]["cursor"], "one")
+            self.assertEqual(partial[2:], ("partial", "event_batch_limit"))
+        self.assertIsNone(m.classify("EXT4-fs (sda): mounted filesystem read-only")[0])
+        self.assertEqual(m.collect(access=lambda: False)["io_event_status"], "unknown")
+        ro = lambda _: ("8:16", {"10": "ro"})
+        faults, active, status = m.read_only_faults(events, {}, lookup=ro, now="now")
+        self.assertEqual((faults[0]["status"], faults[0]["severity"]), ("active", "error"))
+        unknown, kept, _ = m.read_only_faults([], active, lookup=lambda _: None, now="later")
+        self.assertEqual(unknown[0]["status"], "unknown")
+        self.assertEqual(kept, active)
+        resolved, remaining, _ = m.read_only_faults([], active, lookup=lambda _: ("8:16", {"10": "rw"}), now="later")
+        self.assertEqual(resolved[0]["ended_observed_at"], "later")
+        self.assertIsNone(resolved[0]["ended_at"])
+        self.assertEqual(remaining, {})
+
     def test_hardware_not_configured(self):
         self.assertEqual(c.smart("system", {"smart_devices":"[]"}, {})[2], "not_configured")
         self.assertEqual(c.raid("cgroup-v2-visible-root", {}, {})[2], "not_applicable")

@@ -51,7 +51,7 @@ Numeric threshold violations in CPU, memory and filesystem monitoring additional
 | monitoring-system | 300 |
 | monitoring-raid | 300 |
 | monitoring-smart | 1800 |
-| monitoring-inventory | 86400 |
+| monitoring-inventory | 3600 |
 | monitoring-proxmox (proxmox profile) | 60 |
 | monitoring-proxmox-storage (proxmox profile) | 300 |
 
@@ -225,7 +225,7 @@ filesystem_types='["ext4","xfs","btrfs","zfs"]'
 
 By default no services or SMART devices are selected; filesystems include common local types and overlay, not network mounts. Explicitly configure canonical systemd unit names; aliases may not match the returned Id. SMART requires smartmontools installed by the operator and a non-container system with explicitly selected block-device or NVMe controller paths. The root SMART job does not auto-scan, start self-tests, install packages or modify disks. Standby skip relies on supported smartctl/device interfaces; verify actual no-wakeup behavior before enabling on sleeping disks. Software RAID currently covers Linux md only. ZFS pool and hardware controller health are not covered. Filesystem command timeout 2s per mount; scheduler provides overall timeout. No service restarts or other repair actions.
 
-Offline: python3 -B tests/monitoring-collect.py; python3 -B tests/monitoring-cpu.py; bash tests/mqtt-contract.sh; bash tests/output-contract.sh. Current inventory is deliberately minimal.
+Offline: python3 -B tests/monitoring-collect.py; python3 -B tests/monitoring-cpu.py; bash tests/mqtt-contract.sh; bash tests/output-contract.sh.
 
 ## Shared block I/O contract (decision 2026-12-29, time unknown)
 
@@ -490,12 +490,12 @@ The existing `disks` array keeps its current fields and adds:
   alongside the original media/sector counters.
 
 Unsupported/absent optional values are null on a valid observation, not zero;
-no raw logs, serial numbers or arbitrary vendor-specific attributes are sent.
-No locally defined temperature or wear limits are introduced. A device SMART
-failure or active NVMe Critical Warning remains critical; a current ATA
-pre-failure threshold warning or pending/uncorrectable sectors retains an
-active violation. Informational temperature/health counters alone do not
-generate repeated violations; the collector stores no state or history.
+no raw logs or arbitrary vendor-specific attributes are sent. Serial numbers
+are confined to protected static inventory metadata, not the dynamic disk row.
+A device SMART failure or active NVMe Critical Warning remains critical; a
+current ATA pre-failure threshold warning or pending/uncorrectable sectors
+retains an active violation. Temperature is additionally evaluated as described
+below; no new local wear thresholds or lifetime-counter alarms are introduced.
 Standby, timeouts and invalid observations remain partial/unknown.
 
 Offline: `python3 -B tests/monitoring-collect.py`,
@@ -503,10 +503,133 @@ Offline: `python3 -B tests/monitoring-collect.py`,
 
 ## Proxmox monitoring
 
-Two opt-in root jobs in group `monitoring`, selected by `monitoring=proxmox`: monitoring-proxmox each minute (55s timeout), monitoring-proxmox-storage every five minutes (offset 4, 30s timeout). Local scheduler overrides are supported. PVE CLI calls require root; no privileged credential or remote API setup. On non-PVE systems the jobs skip without PVE output; no packages installed. All PVE operations are GET/read-only, no guest movement, backup start, disk or cluster changes. Each API/CLI call is bounded to six seconds. No local measurement history. The size guard rejects oversized observations rather than pretending completeness; pagination and splitting are not supported.
+Two opt-in root jobs in group `monitoring`, selected by `monitoring=proxmox`: monitoring-proxmox each minute (55s timeout), monitoring-proxmox-storage every five minutes (offset 4, 45s timeout). Local scheduler overrides are supported. PVE CLI calls require root; no privileged credential or remote API setup. On non-PVE systems the jobs skip without PVE output; no packages installed. All PVE operations are GET/read-only, no guest movement, backup start, disk or cluster changes. Each API/CLI call is bounded to six seconds. No local measurement history; a volatile timestamp bounds HA configuration reads. The size guard rejects oversized observations rather than pretending completeness; pagination and splitting are not supported.
 
 `/etc/server-tools/jobs/monitoring.conf` supports `proxmox_cluster_id` (default empty: cluster name, standalone local node name; set a unique stable common namespace on all observers if names collide or are renamed) and `proxmox_ceph` (auto detects /etc/pve/ceph.conf, enabled or disabled). Separate observer UUID from target identity. Current node membership overrides stale LRM entries. Unmanaged stopped guests are not automatically errors. Ceph health checks use OSD-to-host mapping where available, unknown node otherwise. Ceph details are projected; no manager configuration stored. Historical tasks are repeated snapshots; no guaranteed exhaustive history or exact destination. Missing subqueries are identified in component_status.
 
 Offline tests: `python3 -B tests/monitoring-proxmox.py`, `bash tests/mqtt-contract.sh`; then on a PVE host (before group activation) run `python3 -I -B jobs/monitoring-proxmox/collect.py fast` and `python3 -I -B jobs/monitoring-proxmox/collect.py storage`. Verify local collection and MQTT publishing separately. Synthetic fixtures contain no actual infrastructure data.
 
 
+
+## Additional monitoring evidence (decision 2026-12-28/29, time unknown)
+
+All fields below are additive; existing scopes, intervals (except hourly
+inventory), health rules, and serialized JSON arrays/objects remain compatible.
+Receivers must accept new projected db fields before enabling downstream
+evaluation. Do not treat an omitted field, an unknown/partial observation, or a
+stale snapshot as positive evidence.
+
+### Kernel I/O evidence
+
+The existing monitoring-io job reads the local kernel journal with a bounded
+incremental cursor, only in system scope (never host kernel logs in LXC).
+`io_kernel_events=disabled` in monitoring.conf opts out and clears the local
+cursor/activation marker. No privilege elevation or journal-group changes are
+performed automatically. The server-tools account needs verified access to the
+kernel journal (root or an existing systemd-journal/adm membership). Operators
+must review the broad system-log read access before granting it. Otherwise
+`io_event_status=unknown`; existing I/O counters remain independently valid.
+One bounded journal read per usual observation (4 s timeout, at most 1001
+records); a failed seek may require a second bounded read. First activation
+anchors the current boot without publishing older entries; a later boot reads
+the available current-boot journal. Cursor loss, truncated tail and missing
+access are explicitly partial/unknown, not healthy. A maximum of 64 events per
+observation bounds payload size; excess available records are retried from
+the last consumed cursor. Only after MQTT QoS-1 acknowledgement does the
+cursor advance; retransmitted kernel events retain event IDs and timestamps.
+The runtime cursor lives under /run/server-tools/monitoring-io; a tiny durable
+activation marker is written once per boot, under /var/lib/server-tools/monitoring-io.
+
+New fields: `io_event_status`, `io_event_reason`, `io_events` (array or null).
+An event has a stable SHA-256 ID derived from boot and journal cursor, original
+UTC `started_at=ended_at`, severity warning, typed kind and explicit kernel
+device target or null. No raw messages or speculative physical disk identity.
+Recognized patterns include explicit block/media errors, CRC/communication
+errors, failures/timeouts and filesystem errors or error-induced read-only
+remounts. Unrecognized or ambiguous messages are not evidence of failure.
+Distinct journal records remain distinct; exact cursor replays are deduplicable.
+There is no general kernel event correlation ID for deduplicating related but
+distinct records.
+
+`io_active_faults` and `io_active_fault_status` separately report a confirmed
+ongoing filesystem failure when an explicit kernel read-only remount is
+followed by a matching device and read-only superblock. The Error state is
+observed, not inferred from arbitrary mounted-read-only filesystems. Recovery
+requires the same observed mount(s) to be read-write; `ended_observed_at`
+records the first proof of recovery, not an invented exact transition time.
+Unmapped/disappearing devices and mounts are unknown. Other point events
+do not establish sustained failure. These event/state fields are separate
+from ordinary sample `violations` and category, which must not turn a point
+event into a false continuous violation.
+
+### Launcher inventory
+
+Hourly monitoring-inventory includes `launcher`: status and installed/expected
+SHA-256 identities for launcher and configuration helper, checkout branch,
+revision and timestamp of the privileged observation. The existing root
+dispatcher checks both files against the synchronized checkout after its
+regular launcher reconciliation; manual launcher-update also refreshes this
+evidence. The unprivileged inventor reads a protected root-owned group-readable
+file, without GitHub calls or access to either installed root-only file.
+Evidence from a different branch, revision, boot or older than two hours is
+unknown, not current. A missing/invalid component is an Error; outdated or
+unknown is Warning, current is OK. A syntax-valid content mismatch cannot
+prove malicious damage rather than an older version. The inventory check
+itself neither installs nor starts a launcher; if the launcher disappears
+between privileged observations, its exact absence cannot be verified until
+the next privileged check. Existing LAUNCHER_OUTDATED/recovery events remain
+unchanged; consumers should correlate them with inventory launcher_version
+rather than count the same condition twice. Local `launcher_inventory=disabled`
+opts out of inventor evaluation.
+
+### SMART temperature and static identity
+
+Local `smart_temperature_overrides` maps exact configured device paths to
+complete warning/error/critical °C specifications (null disables a level).
+Then valid manufacturer limits: two ordered limits give warning=lower−10,
+error=lower, critical=upper; one gives critical=limit, error=limit−10,
+warning=limit−20. Only semantically suitable 20–150 °C manufacturer operating/
+critical/trip limits are used; inconsistent limits fall back explicitly.
+The configurable `smart_temperature_defaults` has the three ordered levels
+for each reliably identified type: HDD 45/55/60, SATA SSD 50/60/70, NVMe
+60/70/80. Unknown type without suitable manufacturer/local limits has no
+fabricated threshold. Thresholds increase strictly when enabled. Composite/
+current drive temperature is evaluated with >=; auxiliary sensors are
+informational unless comparable limits are available. `smart_temperature_c`
+violations include the actual value, target, severity and threshold.
+
+Each valid SMART row includes `disk_identity` and `identity_quality` (hash
+of hardware identifier or model+serial first, then by-id, by-path, device
+path); ambiguous duplicates have null identity and explicit ambiguous quality.
+A physical-path identity means connection, not proof of the same medium.
+`disk_metadata_id` identifies the static metadata version; effective limits
+and their source remain in the measurement. Data comes from the same existing
+smartctl call. The root SMART job atomically caches typed hardware, serial,
+hardware identifier, effective limits and their observed timestamp for the
+hourly inventory under /var/lib/server-tools/public/smart-inventory.json
+(root:server-tools 0640). `smart_inventory` describes configured devices,
+last actually observed per-device metadata, and coverage/status; no new SMART
+calls, no invented metadata from standby, no raw logs. A stale or changed
+device configuration is not represented as a fresh sample. Inventory
+publishes the latest cache snapshot; dynamic fields remain during compatibility
+migration, including effective thresholds and identity. The receiver can use
+metadata versions for historical association; it must not assume a metadata
+snapshot received later applied retroactively to prior observations.
+
+### HA configuration and reboot evidence
+
+The existing five-minute monitoring-proxmox-storage job requests
+/cluster/ha/resources and /cluster/ha/rules once per hour (manual check may
+request immediately), using the already-read cluster guest resources. Its
+`ha_configuration` contains resources with SID, guest ID/type/name/current
+node/status, HA desired state/group and rules with membership, comments,
+disabled state, node priorities/strictness and resource affinity;
+`ha_config_observed_epoch_s` is the actual observation time. No rule evaluation,
+placement change or new affinity violation. Missing API data is separate
+partial/unknown evidence. Only a broker-acknowledged observation advances the
+hourly marker. Disable with `proxmox_ha_config=disabled`.
+
+monitoring-system adds `reboot_evidence`: marker mtime and validated deduplicated
+package names from /run/reboot-required.pkgs (null when inaccessible/unknown).
+The existing reboot_required Warning is unchanged; no arbitrary journal/package
+logs or update origin guesses. No additional needrestart scan.

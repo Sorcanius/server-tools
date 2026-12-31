@@ -9,7 +9,7 @@ Erfasst Storage-Verfügbarkeit und Kapazitätsdaten sowie Backup- und Replikatio
 | Gruppe | `monitoring` |
 | Cron-Zeitplan | `4-59/5 * * * *` |
 | Ausführungsbenutzer | `root` |
-| Timeout | 30 s |
+| Timeout | 45 s |
 | Random-Delay (Fallback) | 0 s |
 | Job-Run-Telemetrie | `false` |
 
@@ -29,6 +29,8 @@ Einstieg: [`run.sh`](run.sh), installiert unter `/opt/server-tools/jobs/monitori
 | /cluster/replication | Replikationsjob, Gast, Node/Ziel, Typ, Zeitplan und Disable-Flag |
 
 Storage eines aktuellen Cluster-Nodes im Zustand unavailable/offline/error erzeugt error; fehlendes Quorum critical. Keine Auslastungsschwellen, keine Prüfung der Vollständigkeit einzelner Sicherungen; insbesondere werden keine Backups oder Replication-Jobs gestartet. Keine Ceph-Abfragen in diesem Modus. Für laufende HA-/Gast-/Ceph-Daten siehe [monitoring-proxmox](../monitoring-proxmox/README.md).
+
+Stündlich zusätzlich HA-Ressourcen und Regeln aus /cluster/ha/resources und /cluster/ha/rules, ohne Affinitätsverletzungen oder Platzierung zu bewerten. Felder `ha_configuration` und `ha_config_observed_epoch_s`; Opt-out `proxmox_ha_config=disabled`. [Feldvertrag](../../docs/monitoring.md#ha-configuration-and-reboot-evidence).
 
 ## Konfiguration und Voraussetzungen
 

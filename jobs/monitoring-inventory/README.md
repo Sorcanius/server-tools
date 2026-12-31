@@ -7,7 +7,7 @@ Erfasst eine bewusst kleine Hardware-/Virtualisierungsinventur. Liefert vergleic
 | Einstellung | Zentraler Standard |
 | --- | --- |
 | Gruppe | `monitoring` |
-| Cron-Zeitplan | `12 3 * * *` |
+| Cron-Zeitplan | `12 * * * *` |
 | Ausführungsbenutzer | `server-tools` |
 | Timeout | 15 s |
 | Random-Delay (Fallback) | 0 s |
@@ -24,11 +24,11 @@ Einstieg: [`run.sh`](run.sh), installiert unter `/opt/server-tools/jobs/monitori
 - `os.sysconf("SC_PAGE_SIZE")`: Seitengröße in Bytes.
 - `systemd-detect-virt`: Virtualisierung (1 s Timeout). Optional lesbares `/sys/class/dmi/id/product_name`: Hardwaremodell nur in System-Sicht.
 
-Keine jobeigene Konfiguration, keine Seriennummern, keine Paket-/Softwareinventur und keine Gesundheits-Grenzwerte. Verfügbare Werte hängen von Scope und Berechtigungen ab.
+Zusätzlich geschützte Launcher-Hash-Evidenz aus der Root-Wartung und statische SMART-Metadaten aus vorhandenen Abfragen. Keine zusätzliche Geräte- oder GitHub-Abfrage. Keine Paket-/Softwareinventur.
 
 ## Ausgabe und Auswertung
 
-MQTT: `home/device/server-tools/monitoring-inventory/<category>/<fqdn>` (Schema 2, DB-Projektion Version 3 bei neuen Ereignissen). `cpu_model`, `logical_cpus`, `page_size_bytes`, `virtualization`, ggf. `hardware_model` sowie Scope, Boot-ID und Intervall. Bei verifiziertem Scope ist die Beobachtung info, unbekannter Scope partial/unknown; optionale fehlende Werte sind null oder fehlen. Keine künstliche Hardwareidentität im Container.
+MQTT: `home/device/server-tools/monitoring-inventory/<category>/<fqdn>` (Schema 2, DB-Projektion Version 3 bei neuen Ereignissen). `cpu_model`, `logical_cpus`, `page_size_bytes`, `virtualization`, ggf. `hardware_model` sowie Scope, Boot-ID und Intervall. Zusätzliche Felder `launcher` und `smart_inventory`. Launcher-Abweichungen erzeugen Warning bzw. Error; fehlende oder veraltete Evidenz ist unbekannt. Details und Opt-outs: [Monitoring](../../docs/monitoring.md#launcher-inventory). Keine künstliche Hardwareidentität im Container.
 
 ## Diagnose und manuelle Ausführung
 

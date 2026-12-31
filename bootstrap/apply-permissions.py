@@ -62,6 +62,8 @@ SHARED = (
     ('lib/mqtt.sh', 0o640),
     ('lib/output.sh', 0o640),
     ('lib/monitoring.py', 0o640),
+    ('lib/monitoring_inventory.py', 0o640),
+    ('lib/monitoring_io_events.py', 0o640),
     ('lib/monitoring-collect.py', 0o640),
     ('lib/monitoring-run.sh', 0o640),
     ('config/monitoring.conf', 0o640),
@@ -176,6 +178,10 @@ def main():
         for path in LOCAL_DIRS:
             enforce(Path(path), 0, 0o700, directory=True)
         enforce(Path('/run/server-tools/monitoring-cpu'), account_gid, 0o770,
+                directory=True, create=True)
+        enforce(Path('/run/server-tools/monitoring-io'), account_gid, 0o770,
+                directory=True, create=True)
+        enforce(Path('/var/lib/server-tools/monitoring-io'), account_gid, 0o770,
                 directory=True, create=True)
     except (OSError, KeyError) as error:
         print(f'server-tools permissions: {error}', file=sys.stderr)

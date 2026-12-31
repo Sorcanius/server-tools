@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 path = Path(__file__).resolve().parents[1] / "jobs/monitoring-proxmox/collect.py"
 spec = importlib.util.spec_from_file_location("pve", path)
@@ -62,6 +63,28 @@ class Proxmox(unittest.TestCase):
         self.assertEqual(result["replication"], [])
         self.assertEqual(result["storages"][0]["storage"], "shared")
         self.assertNotIn("tasks", result)
+
+    def test_ha_configuration_hourly_projection(self):
+        f = self.fixtures()
+        f["/cluster/ha/resources"] = [{"sid": "ct:100", "state": "started", "group": "example"}]
+        f["/cluster/ha/rules"] = [
+            {"rule": "r1", "type": "node-affinity", "resources": "ct:100", "nodes": "node-a:2,node-b:1",
+             "strict": 1, "disable": 0, "comment": "example"},
+            {"rule": "r2", "type": "resource-affinity", "resources": "ct:100", "affinity": "negative", "disable": 1}]
+        result = p.observation("storage", get=lambda path, *_: f.get(path), now=1000, collect_ha=True)
+        self.assertEqual(result["ha_config_observed_epoch_s"], 1000)
+        self.assertEqual(result["ha_configuration"]["status"], "ok")
+        self.assertEqual(result["ha_configuration"]["resources"][0]["node"], "node-b")
+        self.assertTrue(result["ha_configuration"]["rules"][0]["strict"])
+        self.assertTrue(result["ha_configuration"]["rules"][1]["disabled"])
+        self.assertEqual(result["violations"], [])
+        f["/cluster/ha/rules"] = None
+        result = p.observation("storage", get=lambda path, *_: f.get(path), now=1000, collect_ha=True)
+        self.assertEqual(result["ha_configuration"]["status"], "partial")
+        self.assertIsNone(result["ha_configuration"]["rules"])
+        with patch.object(p.cfg, "read_secure", return_value=("1000", None)):
+            self.assertFalse(p.ha_due(4599))
+            self.assertTrue(p.ha_due(4600))
 
     def test_tasks(self):
         rows = [

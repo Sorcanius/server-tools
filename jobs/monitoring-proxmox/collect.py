@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Read-only PVE observations. No persistent measurement state or repair."""
+"""Read-only PVE observations with an acknowledgement-bound HA cadence."""
 import grp
 import json
 import os
@@ -18,6 +18,7 @@ PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 TASK_LIMIT = 100
 TASK_WINDOW = 7 * 86400
 MAX_OUTPUT = 80000
+HA_STAMP = Path("/run/server-tools/locks/proxmox-ha-observed")
 
 
 def query(args, expected):
@@ -51,7 +52,88 @@ def flag(value):
     return None
 
 
-def observation(mode, get=api, get_ceph=ceph, ceph_enabled=False, cluster_id="", now=None):
+def bounded_text(value, size=512):
+    if isinstance(value, str) and len(value) <= size and not any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return value
+    return None
+
+
+def ha_configuration(resources, get):
+    """Structured, read-only HA configuration; no affinity evaluation."""
+    configured = get("/cluster/ha/resources")
+    raw_rules = get("/cluster/ha/rules")
+    status = "ok" if configured is not None and raw_rules is not None and resources is not None else "partial"
+    guest_map = {}
+    for guest in resources or []:
+        kind, vmid = guest.get("type"), guest.get("vmid")
+        if kind in ("qemu", "lxc") and type(vmid) is int:
+            sid = ("vm:" if kind == "qemu" else "ct:") + str(vmid)
+            guest_map[sid] = guest if sid not in guest_map else {}
+    ha_resources = None if configured is None else []
+    for row in configured or []:
+        sid = bounded_text(row.get("sid"), 64)
+        if not sid or not re.fullmatch(r"(?:vm|ct):[0-9]+", sid):
+            status = "partial"
+            continue
+        guest = guest_map.get(sid, {})
+        if not guest:
+            status = "partial"
+        ha_resources.append(dict(sid=sid, vmid=guest.get("vmid"), type=guest.get("type"),
+                                 name=bounded_text(guest.get("name")), node=bounded_text(guest.get("node")),
+                                 status=bounded_text(guest.get("status")), state=bounded_text(row.get("state")),
+                                 group=bounded_text(row.get("group"))))
+    rules = None if raw_rules is None else []
+    for row in raw_rules or []:
+        name = bounded_text(row.get("rule") or row.get("id"), 128)
+        members = bounded_text(row.get("resources"), 4096)
+        kind = bounded_text(row.get("type"), 64)
+        if name is None or members is None or kind is None:
+            status = "partial"
+            continue
+        members = members.split(",") if members else []
+        if any(not re.fullmatch(r"(?:vm|ct):[0-9]+", member) for member in members):
+            status = "partial"
+            continue
+        def rule_flag(value):
+            return value == "1" if value in ("0", "1") else flag(value)
+        disabled = rule_flag(row.get("disable", 0))
+        strict = rule_flag(row.get("strict", 0)) if kind == "node-affinity" else None
+        nodes = bounded_text(row.get("nodes"), 4096)
+        affinity = bounded_text(row.get("affinity"), 128)
+        if (disabled is None or (kind == "node-affinity" and (strict is None or nodes is None))
+                or (kind == "resource-affinity" and affinity is None)):
+            status = "partial"
+        rules.append(dict(rule=name, type=kind, resources=members, disabled=disabled,
+                          strict=strict, nodes=nodes, affinity=affinity,
+                          comment=bounded_text(row.get("comment"))))
+    if configured is None and raw_rules is None:
+        status = "unknown"
+    return dict(status=status, resources=ha_resources, rules=rules)
+
+
+def ha_due(now, path=HA_STAMP):
+    try:
+        raw, _ = cfg.read_secure(path, optional=True, gid=0, mode=0o600)
+        if raw is not None and raw.strip().isdigit():
+            elapsed = now - int(raw.strip())
+            return not 0 <= elapsed < 3600
+    except cfg.ConfigError:
+        pass
+    return True
+
+
+def acknowledge_ha(timestamp, path=HA_STAMP):
+    if not timestamp.isascii() or not timestamp.isdecimal() or len(timestamp) > 12:
+        raise ValueError("Invalid HA timestamp")
+    cfg.secure_dir(path.parent)
+    _, old = cfg.read_secure(path, optional=True, gid=0, mode=0o600)
+    with cfg.staged(path, timestamp + "\n", 0, 0o600) as temporary:
+        if not cfg.current_matches(path, old):
+            raise OSError("HA timestamp changed")
+        os.replace(temporary, path)
+
+
+def observation(mode, get=api, get_ceph=ceph, ceph_enabled=False, cluster_id="", now=None, collect_ha=False):
     now = int(time.time()) if now is None else now
     statuses, problems = {}, []
 
@@ -102,6 +184,9 @@ def observation(mode, get=api, get_ceph=ceph, ceph_enabled=False, cluster_id="",
                     replication=None if replication is None else [
                         pick(row, "id guest node target type schedule disable")
                         for row in replication])
+        if collect_ha:
+            data["ha_configuration"] = ha_configuration(resources, get)
+            data["ha_config_observed_epoch_s"] = now
     else:
         nodes = None if raw is None or statuses["cluster"] != "ok" else [
             pick(row, "name nodeid online") for row in members]
@@ -240,6 +325,12 @@ def ceph_observation(raw, tree, perf):
 
 def main():
     mode = sys.argv[1]
+    if mode == "ack-ha" and os.geteuid() == 0:
+        try:
+            acknowledge_ha(sys.argv[2])
+            return 0
+        except (OSError, ValueError, IndexError, cfg.ConfigError):
+            return 1
     if mode not in ("fast", "storage") or os.geteuid() != 0:
         return 1
     if not Path("/usr/bin/pvesh").is_file() or not Path("/etc/pve").is_dir():
@@ -262,13 +353,19 @@ def main():
         settings = cfg.effective(a, b or "", defaults, local)
         cluster_id = settings["proxmox_cluster_id"]
         ceph_mode = settings["proxmox_ceph"]
+        ha_mode = settings.get("proxmox_ha_config", "enabled")
+        if ha_mode not in ("enabled", "disabled"):
+            return 2
         if (cluster_id and not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", cluster_id)) or ceph_mode not in ("auto", "enabled", "disabled"):
             return 2
     except (cfg.ConfigError, KeyError):
         return 2
+    now = int(time.time())
     data = observation(mode, ceph_enabled=ceph_mode == "enabled" or
                        (ceph_mode == "auto" and Path("/etc/pve/ceph.conf").is_file()),
-                       cluster_id=cluster_id)
+                       cluster_id=cluster_id, now=now,
+                       collect_ha=mode == "storage" and ha_mode == "enabled" and
+                       (os.environ.get("SERVER_TOOLS_MANUAL_CHECK") == "true" or ha_due(now)))
     data["interval_seconds"] = interval(os.environ.get("SERVER_TOOLS_JOB_INTERVAL_SECONDS"))
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
     if len(payload.encode()) > MAX_OUTPUT:

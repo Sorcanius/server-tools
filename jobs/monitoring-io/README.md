@@ -25,6 +25,8 @@ Einstieg: [`run.sh`](run.sh), installiert unter `/opt/server-tools/jobs/monitori
 - Bei RBD-Geräten `rbdN`: zusätzliche lokale Zuordnungsdaten aus `/sys/block/rbdN/device` sowie dev/diskseq. Der Collector prüft die Gerätegeneration vor und nach dem Counter-Read; bei Wiederverwendung oder Diskrepanz werden Zuordnungsdaten verworfen, nicht die I/O-Zeile. Kein Ceph-/Proxmox-Kommando.
 - PSI: `/proc/pressure/io` (System) bzw. `/sys/fs/cgroup/io.pressure` (verifizierter Container). Ist die Block-I/O-Quelle im Container nicht verfügbar, bleibt `block_io=null`; ein erfolgreich gelesenes leeres io.stat ergibt `[]`. Ein Profil-/Scope-Konflikt liefert kein Block-I/O. Keine eigene Zielauswahl oder Grenzwerte.
 
+Zusätzlich erfasst der reguläre Job passive Kernel-I/O-Fehler im System-Scope, sofern das Jobkonto bereits verifizierten Journalzugriff hat. Keine zusätzliche Rechtevergabe, kein aktiver Datenträgertest. Ereignisse und bestätigte anhaltende Read-only-Zustände bleiben getrennt von den Leistungszählern. [Feldvertrag, Cursor und Opt-out](../../docs/monitoring.md#kernel-io-evidence).
+
 ## Ausgabe und Auswertung
 
 MQTT: `home/device/server-tools/monitoring-io/<category>/<fqdn>` (Schema 2, DB-Projektion Version 3 bei neuen Ereignissen). `interfaces`, `block_io`, `io_psi` in `details`, strukturiert bzw. als JSON-Text in `db`. Alle Blockzeilen enthalten `io_layer` und `counter_generation` (ggf. null). Die Geräte-UUID, der Hostname und die Boot-ID stehen wie bisher im Ereignis. RBD-Zeilen enthalten optional `rbd` mit Cluster-FSID, Pool/ID, Namespace, Image/ID, Snapshot/ID, `diskseq`, `vmid_hint` (nur Hinweis), `source=node` und `status` (`ok`, `partial`, `unverified`, `unknown`).

@@ -1,6 +1,9 @@
 #!/usr/bin/python3
-"""Read-only, stateless collectors for ordinary Linux systems."""
+"""Read-only Linux measurements with bounded monitoring handoff state."""
 import grp
+import datetime as dt
+import hashlib
+import math
 import json
 import os
 from pathlib import Path
@@ -14,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from monitoring import category, interval, violations, configured_services, configured_paths, configured_path_users, configured_smart_devices
 import config as cfg
+import monitoring_inventory as inv
+import monitoring_io_events as io_events
 
 PROC = Path("/proc")
 CG = Path("/sys/fs/cgroup")
@@ -528,7 +533,19 @@ def io(sc, settings, thresholds):
         # and must never trigger a fallback to host-wide diskstats.
         disks = optional(lambda: collect_cgroup_io(CG))
     psi = optional(lambda: pressure((CG / "io.pressure") if sc != "system" else PROC / "pressure/io"))
-    return {"interfaces": net, "block_io": disks, "io_psi": psi}, [], "ok"
+    data = {"interfaces": net, "block_io": disks, "io_psi": psi}
+    enabled = settings.get("io_kernel_events", "enabled")
+    if enabled not in ("enabled", "disabled"):
+        raise ConfigurationError("Invalid io_kernel_events")
+    if os.environ.get("SERVER_TOOLS_COLLECT_IO_EVENTS") == "1":
+        if sc != "system" or profile == "lxc":
+            data.update(io_event_status="not_applicable", io_events=None)
+        elif enabled == "disabled":
+            data.update(io_event_status="disabled" if io_events.deactivate() else "unknown", io_events=None)
+        else:
+            data.update(io_events.collect())
+    # Keep the performance observation's status independent of event coverage.
+    return data, [], "ok"
 
 
 def unescape_mount(value):
@@ -666,6 +683,29 @@ def failed_unit_names(text):
     return sorted({line.split()[0] for line in text.splitlines() if line.strip()})
 
 
+def reboot_evidence(marker=Path("/run/reboot-required"), packages=Path("/run/reboot-required.pkgs")):
+    try:
+        info = marker.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return {"marker_mtime": None, "packages": None}
+        when = dt.datetime.fromtimestamp(info.st_mtime, dt.timezone.utc).isoformat(timespec="seconds")
+    except (OSError, ValueError, OverflowError):
+        return {"marker_mtime": None, "packages": None}
+    names = None
+    try:
+        fd = os.open(packages, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            if stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raw = f.read(16385)
+                if len(raw) <= 16384:
+                    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+                    if len(lines) <= 128 and all(re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9][a-z0-9-]*)?", name) for name in lines):
+                        names = sorted(set(lines))
+    except (OSError, UnicodeError):
+        pass
+    return {"marker_mtime": when, "packages": names}
+
+
 def system(sc, settings, thresholds):
     value = os.environ.get("SERVER_TOOLS_FAILED_UNITS", "true").lower()
     if value not in ("true", "false", "1", "0", "yes", "no", "on", "off", "enabled", "disabled"):
@@ -691,8 +731,10 @@ def system(sc, settings, thresholds):
                         for name in names)
     elif state == "degraded":
         problems.append(dict(metric="failed_units", severity="error", value=count))
+    data["reboot_evidence"] = reboot_evidence() if data["reboot_required"] else None
     if data["reboot_required"]:
-        problems.append(dict(metric="reboot_required", severity="warning", value=True))
+        problems.append(dict(metric="reboot_required", severity="warning", value=True,
+                             evidence=data["reboot_evidence"]))
     complete = (state in ("running", "degraded") and count is not None) if collect_failed else data["uptime_s"] is not None
     return data, problems, "ok" if complete else "partial"
 
@@ -852,15 +894,176 @@ def smart_observation(data, row, returncode):
     return problems, row["status"] != "ok"
 
 
+SMART_DEFAULTS = {
+    "hdd": {"warning": 45, "error": 55, "critical": 60},
+    "sata_ssd": {"warning": 50, "error": 60, "critical": 70},
+    "nvme": {"warning": 60, "error": 70, "critical": 80},
+}
+SMART_STATIC = ("model", "manufacturer", "drive_type", "protocol", "capacity_bytes",
+                "nvme_total_capacity_bytes", "firmware_version",
+                "temperature_warning_threshold_c", "temperature_critical_threshold_c",
+                "temperature_operating_min_c", "temperature_drive_trip_c",
+                "available_spare_threshold_percent", "disk_identity", "identity_quality",
+                "effective_temperature_thresholds_c", "temperature_threshold_source")
+
+
+def unique_json(text):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate key")
+            result[key] = value
+        return result
+    return json.loads(text, object_pairs_hook=pairs)
+
+
+def validate_temperature_limits(value):
+    levels = ("warning", "error", "critical")
+    if not isinstance(value, dict) or set(value) != set(levels):
+        raise ValueError("Incomplete temperature thresholds")
+    enabled = [value[level] for level in levels if value[level] is not None]
+    if (any(type(v) not in (int, float) or not math.isfinite(v) or not -20 <= v <= 150 for v in enabled)
+            or any(a >= b for a, b in zip(enabled, enabled[1:]))):
+        raise ValueError("Invalid temperature thresholds")
+    return value
+
+
+def temperature_config(settings, devices):
+    overrides = unique_json(settings.get("smart_temperature_overrides", "{}"))
+    defaults = unique_json(settings.get("smart_temperature_defaults", json.dumps(SMART_DEFAULTS)))
+    if not isinstance(overrides, dict) or not set(overrides) <= set(devices):
+        raise ValueError("SMART override must name a configured drive")
+    if not isinstance(defaults, dict) or set(defaults) != set(SMART_DEFAULTS):
+        raise ValueError("Invalid SMART defaults")
+    return ({key: validate_temperature_limits(value) for key, value in overrides.items()},
+            {key: validate_temperature_limits(value) for key, value in defaults.items()})
+
+
+def effective_temperature(row, overrides, defaults):
+    if row["device"] in overrides:
+        return overrides[row["device"]], "local_override"
+    # Identify thresholds, never observed lifetime maxima or unrelated sensors.
+    def usable(value):
+        return type(value) in (int, float) and math.isfinite(value) and 20 <= value <= 150
+    lower, upper = row.get("temperature_warning_threshold_c"), row.get("temperature_critical_threshold_c")
+    values = [value for value in (lower, upper) if usable(value)]
+    if len(values) == 2 and lower < upper:
+        return {"warning": lower - 10, "error": lower, "critical": upper}, "manufacturer_two_limits"
+    if not values and usable(row.get("temperature_drive_trip_c")):
+        values = [row["temperature_drive_trip_c"]]
+    if len(values) == 1:
+        critical = values[0]
+        return {"warning": critical - 20, "error": critical - 10, "critical": critical}, "manufacturer_one_limit"
+    fallback = defaults.get(row.get("drive_type"))
+    return fallback, ("fallback_invalid_manufacturer" if len(values) == 2 else "drive_type_fallback") if fallback is not None else "unknown"
+
+
+def stable_disk_identity(data, row, by_id=Path("/dev/disk/by-id"), by_path=Path("/dev/disk/by-path")):
+    def valid_identifier(value):
+        text = smart_text(value)
+        if not text or text.lower().replace(" ", "") in ("unknown", "none", "n/a", "na", "notavailable", "default", "123456789", "0123456789"):
+            return None
+        stripped = re.sub(r"[^a-zA-Z0-9]", "", text)
+        return text if stripped and len(set(stripped.lower())) > 1 else None
+    hardware = None
+    for key in ("nvme_nguid", "nguid", "nvme_eui64", "eui64", "wwn"):
+        raw = data.get(key)
+        if isinstance(raw, dict) and key == "wwn":
+            numbers = [raw.get(k) for k in ("naa", "oui", "id")]
+            if all(type(n) is int and n >= 0 for n in numbers) and numbers[1] and numbers[2]:
+                hardware = "wwn:" + ":".join(format(n, "x") for n in numbers)
+                break
+        if isinstance(raw, str):
+            cleaned = re.sub(r"[ :.-]", "", raw.lower()).removeprefix("0x")
+            if re.fullmatch(r"[0-9a-f]{16}|[0-9a-f]{32}", cleaned) and len(set(cleaned)) > 1:
+                hardware = ("eui64:" if len(cleaned) == 16 else "nguid:") + cleaned
+                break
+    serial = valid_identifier(data.get("serial_number"))
+    model = valid_identifier(row.get("model"))
+    device = row["device"]
+    resolved = os.path.realpath(device)
+    def matching_alias(directory):
+        if device.startswith(str(directory) + "/"):
+            return device
+        try:
+            for index, candidate in enumerate(sorted(directory.iterdir())):
+                if index >= 1024:
+                    break
+                if candidate.is_symlink() and os.path.realpath(candidate) == resolved:
+                    return str(candidate)
+        except OSError:
+            pass
+        return None
+    if hardware:
+        key, quality = hardware, "hardware"
+    elif model and serial:
+        key, quality = json.dumps([row.get("manufacturer"), model, serial]), "hardware"
+    elif (alias := matching_alias(by_id)):
+        key, quality = alias, "persistent_id"
+    elif (alias := matching_alias(by_path)):
+        key, quality = alias, "physical_path"
+    else:
+        key, quality = resolved, "device_path"
+    token = hashlib.sha256((quality + "\0" + key).encode()).hexdigest()
+    return token, quality, serial, hardware
+
+
+def smart_metadata(rows, configured, status):
+    # Snapshot includes the actual observation time, not the later inventory
+    # message time. A failed/standby read cannot invent hardware identity.
+    if rows is None:
+        return {"status": status, "configured_devices": configured, "disks": None,
+                "observed_at": inv.stamp()}
+    metadata = []
+    observed = inv.stamp()
+    for row in rows:
+        meta = row.pop("_inventory", None)
+        if isinstance(meta, dict):
+            meta.update({key: row.get(key) for key in SMART_STATIC})
+        else:
+            meta = {}
+        if meta:
+            key = hashlib.sha256(json.dumps(meta, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            row["disk_metadata_id"] = key
+            meta["disk_metadata_id"] = key
+        meta.update(device=row["device"], status=row["status"], observed_at=observed)
+        metadata.append(meta)
+    return {"status": status, "configured_devices": configured, "disks": metadata,
+            "observed_at": observed, "interval_s": interval(os.environ.get("SERVER_TOOLS_JOB_INTERVAL_SECONDS"))}
+
+
+def cached_smart_inventory(devices):
+    if not devices:
+        return {"status": "not_configured", "configured_devices": [], "disks": []}
+    value = inv.read_state(inv.SMART_STATE)
+    if value is None or value.get("configured_devices") != devices:
+        return {"status": "unknown", "configured_devices": devices, "disks": None}
+    try:
+        age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(value["observed_at"])).total_seconds()
+        nominal = value.get("interval_s") or 1800
+        if not 0 <= age <= max(3600, nominal * 2):
+            return dict(value, status="stale")
+    except (KeyError, ValueError, TypeError):
+        return {"status": "unknown", "configured_devices": devices, "disks": None}
+    return value
+
+
 def smart(sc, settings, thresholds):
     try:
         devices = configured_smart_devices(settings["smart_devices"])
+        overrides, defaults = temperature_config(settings, devices)
     except (ValueError, KeyError) as exc:
         raise ConfigurationError("Invalid smart_devices") from exc
     if not devices:
         return {"disks": []}, [], "not_configured"
     binary = shutil.which("smartctl")
     if sc != "system" or not binary:
+        if os.environ.get("SERVER_TOOLS_COLLECT_SMART_INVENTORY") == "1" and sc == "system":
+            try:
+                inv.write_state(inv.SMART_STATE, smart_metadata(None, devices, "unknown"))
+            except (OSError, ValueError, KeyError, cfg.ConfigError):
+                pass
         return {"disks": None}, [], "unknown"
     rows, problems, partial = [], [], False
     for device in devices:
@@ -878,10 +1081,40 @@ def smart(sc, settings, thresholds):
             detected, incomplete = smart_observation(data, row, r.returncode)
             problems.extend(detected)
             partial = partial or incomplete
+            if row["status"] in ("ok", "partial"):
+                identity, quality, serial, hardware_id = stable_disk_identity(data, row)
+                row.update(disk_identity=identity, identity_quality=quality)
+                limits, source = effective_temperature(row, overrides, defaults)
+                row.update(effective_temperature_thresholds_c=limits, temperature_threshold_source=source)
+                # Compare only the composite/current temperature with limits
+                # of the same semantic scope; other sensors stay informative.
+                problems.extend(dict(problem, target=device) for problem in violations(
+                    {"smart_temperature_c": row.get("temperature_c")},
+                    {"smart_temperature_c": limits} if limits is not None else {}))
+                row["_inventory"] = dict(serial_number=serial, hardware_identifier=hardware_id)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             partial = True
         rows.append(row)
-    return {"disks": rows}, problems, "partial" if partial else "ok"
+    identities = {}
+    for row in rows:
+        if row.get("disk_identity"):
+            identities.setdefault(row["disk_identity"], []).append(row)
+    for group in identities.values():
+        if len(group) > 1:
+            # Aliases or duplicated hardware IDs cannot be distinguished safely.
+            for row in group:
+                row.update(disk_identity=None, identity_quality="ambiguous")
+            partial = True
+    status = "partial" if partial else "ok"
+    metadata = smart_metadata(rows, devices, status)
+    if os.environ.get("SERVER_TOOLS_COLLECT_SMART_INVENTORY") == "1":
+        try:
+            inv.write_state(inv.SMART_STATE, metadata)
+        except (OSError, ValueError, KeyError, cfg.ConfigError):
+            # Dynamic observation remains independent of the local handoff.
+            return {"disks": rows, "smart_inventory_status": "unknown"}, problems, status
+        return {"disks": rows, "smart_inventory_status": "ok"}, problems, status
+    return {"disks": rows}, problems, status
 
 
 def inventory(sc, settings, thresholds):
@@ -896,7 +1129,23 @@ def inventory(sc, settings, thresholds):
                 virtualization=optional(lambda: cmd(["/usr/bin/systemd-detect-virt"], 1).stdout.strip()))
     if sc == "system":
         data["hardware_model"] = optional(lambda: (Path("/sys/class/dmi/id/product_name").read_text().strip()))
-    return data, [], "ok" if sc != "unknown" else "partial"
+    launcher_mode = settings.get("launcher_inventory", "enabled")
+    if launcher_mode not in ("enabled", "disabled"):
+        raise ConfigurationError("Invalid launcher_inventory")
+    launcher = inv.current_launcher() if launcher_mode == "enabled" else {"status": "disabled"}
+    data["launcher"] = launcher
+    problems = []
+    if launcher["status"] not in ("current", "disabled"):
+        severity = "error" if launcher["status"] in ("missing", "invalid") else "warning"
+        problems.append(dict(metric="launcher_version", target="launcher-helper",
+                             severity=severity, value=launcher["status"]))
+    try:
+        devices = configured_smart_devices(settings.get("smart_devices", "[]"))
+        data["smart_inventory"] = cached_smart_inventory(devices) if sc == "system" else {
+            "status": "not_applicable", "disks": None}
+    except ValueError as exc:
+        raise ConfigurationError("Invalid smart_devices") from exc
+    return data, problems, "ok" if sc != "unknown" else "partial"
 
 
 COLLECTORS = {"memory": memory, "io": io, "filesystem": filesystem, "services": services,
@@ -904,7 +1153,7 @@ COLLECTORS = {"memory": memory, "io": io, "filesystem": filesystem, "services": 
 
 
 def settings_for(name):
-    if name not in ("services", "filesystem", "smart", "paths"):
+    if name not in ("services", "filesystem", "smart", "paths", "inventory", "io"):
         return {}
     local = LOCAL / "monitoring.conf"
     defaults, _ = cfg.read_secure(DEFAULTS)
@@ -914,6 +1163,12 @@ def settings_for(name):
 
 def main():
     name = sys.argv[1]
+    if name == "io-ack":
+        try:
+            io_events.acknowledge(json.load(sys.stdin))
+            return 0
+        except (OSError, ValueError, TypeError):
+            return 1
     thresholds = json.load(sys.stdin)
     try:
         settings = settings_for(name)

@@ -21,6 +21,8 @@ monitoring_run() {
         fi
     fi
     rc=0
+    if [[ "$name" == io ]]; then export SERVER_TOOLS_COLLECT_IO_EVENTS=1; fi
+    if [[ "$name" == smart ]]; then export SERVER_TOOLS_COLLECT_SMART_INVENTORY=1; fi
     details=$(/usr/bin/python3 -I -B "$repo/lib/monitoring-collect.py" "$name" <<< "$thresholds") || rc=$?
     if (( rc != 0 )); then
         if (( rc == 2 )); then
@@ -38,7 +40,18 @@ monitoring_run() {
     else
         category=$(jq -er '.category' <<< "$details")
     fi
-    monitoring_publish "$mode" "$category" "$service" "Monitoring observation" 0 "$details"
+    if [[ "$name" == io ]] && jq -e '._io_checkpoint != null' <<< "$details" >/dev/null; then
+        local checkpoint payload event
+        checkpoint=$(jq -c '._io_checkpoint' <<< "$details") || return 1
+        payload=$(jq -c 'del(._io_checkpoint)' <<< "$details") || return 1
+        event=$(output_build_event "$category" "$service" "Monitoring observation" 0 "$payload") || return 1
+        # Advance only after a real broker acknowledgement. A retry preserves
+        # each kernel event's ID and observed time even if a new envelope is made.
+        output_publish_prepared "$event" || return 1
+        /usr/bin/python3 -I -B "$repo/lib/monitoring-collect.py" io-ack <<< "$checkpoint"
+    else
+        monitoring_publish "$mode" "$category" "$service" "Monitoring observation" 0 "$details"
+    fi
 }
 
 

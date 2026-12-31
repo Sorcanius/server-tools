@@ -64,10 +64,13 @@ else
     if ! framework_step launcher-update LAUNCHER_UPDATE_FAILED "Automatic launcher update failed" \
         /usr/bin/python3 -I -B "$repo/bootstrap/launcher-update.py" automatic; then
         framework_launcher_status /usr/local/sbin/server-tools-launcher /usr/local/lib/server-tools/config.py
+        /usr/bin/python3 -I -B "$repo/lib/monitoring_inventory.py" launcher || true
         exit 1
     fi
     framework_launcher_status /usr/local/sbin/server-tools-launcher /usr/local/lib/server-tools/config.py
 fi
+# Publish protected hash-only evidence for the unprivileged inventory job.
+/usr/bin/python3 -I -B "$repo/lib/monitoring_inventory.py" launcher || true
 # The helper records metadata only; missing/changed files, checkout changes,
 # failed maintenance and periodic revalidation all force a full pass.
 maintenance=$(/usr/bin/python3 -I -B "$repo/bootstrap/maintenance.py" check) || maintenance=
