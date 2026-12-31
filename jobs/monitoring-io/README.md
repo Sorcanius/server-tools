@@ -37,7 +37,7 @@ Systemgeräte und Cgroup-Blockgeräte sind `device_io`; gestapelte Systemgeräte
 Proxmox-RBD-Gastkandidaten und bestätigte RBD-Snapshots werden getrennt
 gekennzeichnet. Keine zusätzliche Gastzuordnung im Collector.
 
-Keine Ressourcenverletzungen für hohe I/O-Last in diesem Job. Zähler beziehen sich auf die jeweilige Identität/Boot-ID; fehlende Felder oder Mapping-Metadaten dürfen nicht als 0 oder als sichere Gastzuordnung interpretiert werden. [RBD-Feldvertrag](../../docs/monitoring.md#kernel-rbd-mapping-metadata-decision-2026-12-23).
+Keine Ressourcenverletzungen für hohe I/O-Last in diesem Job. Bei aktivierter Kernel-Fehlererfassung mit `io_event_status=unknown` (z. B. fehlender Journalzugriff) wird die Überwachungsverletzung `io_event_coverage` mit Ziel `kernel_journal` und Severity `warning` gemeldet. Die normalen Leistungsdaten bleiben gültig; eine erfolgreiche Abfrage entfernt die Warnung. Keine Warnung bei bewusst deaktivierter oder nicht anwendbarer Erfassung. Zähler beziehen sich auf die jeweilige Identität/Boot-ID; fehlende Felder oder Mapping-Metadaten dürfen nicht als 0 oder als sichere Gastzuordnung interpretiert werden. [RBD-Feldvertrag](../../docs/monitoring.md#kernel-rbd-mapping-metadata-decision-2026-12-23).
 
 ## Diagnose und manuelle Ausführung
 

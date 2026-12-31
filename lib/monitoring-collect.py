@@ -537,6 +537,7 @@ def io(sc, settings, thresholds):
     enabled = settings.get("io_kernel_events", "enabled")
     if enabled not in ("enabled", "disabled"):
         raise ConfigurationError("Invalid io_kernel_events")
+    problems = []
     if os.environ.get("SERVER_TOOLS_COLLECT_IO_EVENTS") == "1":
         if sc != "system" or profile == "lxc":
             data.update(io_event_status="not_applicable", io_events=None)
@@ -544,8 +545,11 @@ def io(sc, settings, thresholds):
             data.update(io_event_status="disabled" if io_events.deactivate() else "unknown", io_events=None)
         else:
             data.update(io_events.collect())
-    # Keep the performance observation's status independent of event coverage.
-    return data, [], "ok"
+            if data["io_event_status"] == "unknown":
+                problems.append({"metric": "io_event_coverage", "target": "kernel_journal",
+                                 "severity": "warning", "value": data["io_event_reason"]})
+    # Keep performance collection valid even when kernel event coverage is unknown.
+    return data, problems, "ok"
 
 
 def unescape_mount(value):

@@ -529,6 +529,14 @@ performed automatically. The server-tools account needs verified access to the
 kernel journal (root or an existing systemd-journal/adm membership). Operators
 must review the broad system-log read access before granting it. Otherwise
 `io_event_status=unknown`; existing I/O counters remain independently valid.
+Since the decision of 2026-12-31 (time unknown), an enabled, applicable kernel
+event collection reporting unknown adds a Warning violation
+(`metric=io_event_coverage`, `target=kernel_journal`, `value=io_event_reason`).
+This reports unavailable monitoring coverage, not damage to a disk; the overall
+observation category is warning while performance collection remains ok.
+A successful subsequent observation removes the violation. Disabled or
+not-applicable event collection emits no coverage warning; partial coverage
+continues to be reported separately. Journal permissions are not changed automatically.
 One bounded journal read per usual observation (4 s timeout, at most 1001
 records); a failed seek may require a second bounded read. First activation
 anchors the current boot without publishing older entries; a later boot reads

@@ -878,6 +878,47 @@ class Collect(unittest.TestCase):
                 (public / "branch").write_text("testing")
                 self.assertEqual(c.inv.current_launcher(public, 101)["status"], "unknown")
 
+    def test_io_journal_unavailable_warns_without_losing_counters(self):
+        m = c.io_events
+        denied = m.collect(access=lambda: False)
+        cases = [
+            (denied, "enabled", "system", "enabled", True),
+            (dict(io_event_status="unknown", io_event_reason="journal_or_checkpoint_unavailable",
+                  io_events=None), "enabled", "system", "enabled", True),
+            (dict(io_event_status="unknown", io_event_reason="no_visible_kernel_records",
+                  io_events=None), "enabled", "system", "proxmox", True),
+            (dict(io_event_status="ok", io_event_reason=None, io_events=[]),
+             "enabled", "system", "enabled", False),
+            (dict(io_event_status="partial", io_event_reason="event_batch_limit", io_events=[]),
+             "enabled", "system", "enabled", False),
+            (denied, "disabled", "system", "enabled", False),
+            (denied, "enabled", "cgroup-v2-visible-root", "lxc", False),
+        ]
+        for result, enabled, scope, profile, warn in cases:
+            with self.subTest(result=result, enabled=enabled, scope=scope, profile=profile), \
+                    patch.dict(c.os.environ, {"SERVER_TOOLS_MONITORING_PROFILE": profile,
+                                              "SERVER_TOOLS_COLLECT_IO_EVENTS": "1"}), \
+                    patch.object(Path, "read_text", return_value=""), \
+                    patch.object(c, "cmd", return_value=subprocess.CompletedProcess([], 1)), \
+                    patch.object(c, "collect_block_io", return_value=["native"]), \
+                    patch.object(c, "collect_cgroup_io", return_value=["cgroup"]), \
+                    patch.object(m, "collect", return_value=result) as collect, \
+                    patch.object(m, "deactivate", return_value=True):
+                data, problems, status = c.io(scope, {"io_kernel_events": enabled}, {})
+                self.assertEqual(status, "ok")
+                self.assertEqual(data["block_io"], ["native" if scope == "system" else "cgroup"])
+                self.assertEqual(c.category(problems, status), "warning" if warn else "info")
+                if warn:
+                    self.assertEqual(problems, [{"metric": "io_event_coverage", "target": "kernel_journal",
+                                                 "severity": "warning", "value": result["io_event_reason"]}])
+                    self.assertIsNone(data["io_events"])
+                else:
+                    self.assertEqual(problems, [])
+                if enabled == "disabled" or scope != "system":
+                    collect.assert_not_called()
+                    self.assertEqual(data["io_event_status"],
+                                     "disabled" if enabled == "disabled" else "not_applicable")
+
     def test_io_journal_cursor_and_events(self):
         m = c.io_events
         boot = "a" * 32
