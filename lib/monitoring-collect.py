@@ -534,17 +534,27 @@ def io(sc, settings, thresholds):
         disks = optional(lambda: collect_cgroup_io(CG))
     psi = optional(lambda: pressure((CG / "io.pressure") if sc != "system" else PROC / "pressure/io"))
     data = {"interfaces": net, "block_io": disks, "io_psi": psi}
-    enabled = settings.get("io_kernel_events", "enabled")
-    if enabled not in ("enabled", "disabled"):
+    mode = settings.get("io_kernel_events", "auto")
+    if mode not in ("auto", "enabled", "disabled"):
         raise ConfigurationError("Invalid io_kernel_events")
     problems = []
     if os.environ.get("SERVER_TOOLS_COLLECT_IO_EVENTS") == "1":
         if sc != "system" or profile == "lxc":
-            data.update(io_event_status="not_applicable", io_events=None)
-        elif enabled == "disabled":
-            data.update(io_event_status="disabled" if io_events.deactivate() else "unknown", io_events=None)
+            data.update(io_event_status="not_applicable", io_event_reason="container_scope", io_events=None)
         else:
-            data.update(io_events.collect())
+            reason = None
+            if mode == "disabled":
+                reason = "disabled_by_config"
+            elif mode == "auto" and profile != "proxmox" and io_events.virtual_machine() is True:
+                reason = "virtual_machine"
+            if reason is None:
+                # Unknown virtualization is not evidence that monitoring is unnecessary.
+                data.update(io_events.collect())
+            elif io_events.deactivate():
+                data.update(io_event_status="not_applicable", io_event_reason=reason, io_events=None)
+            else:
+                data.update(io_event_status="unknown", io_event_reason="checkpoint_deactivation_failed",
+                            io_events=None)
             if data["io_event_status"] == "unknown":
                 problems.append({"metric": "io_event_coverage", "target": "kernel_journal",
                                  "severity": "warning", "value": data["io_event_reason"]})

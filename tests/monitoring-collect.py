@@ -511,6 +511,10 @@ class Collect(unittest.TestCase):
         self.assertEqual(c.json.loads(d["path_users"]), {})
         self.assertEqual(c.json.loads(d["smart_devices"]), [])
         self.assertIn("ext4", c.json.loads(d["filesystem_types"]))
+        self.assertEqual(d["io_kernel_events"], "auto")
+        for override in ("enabled", "disabled"):
+            self.assertEqual(c.cfg.effective(c.DEFAULTS.read_text(),
+                                             f'io_kernel_events="{override}"')["io_kernel_events"], override)
 
     def test_paths_configuration(self):
         self.assertEqual(c.configured_paths('["/a","/b"]'), {"/a": "warning", "/b": "warning"})
@@ -916,8 +920,139 @@ class Collect(unittest.TestCase):
                     self.assertEqual(problems, [])
                 if enabled == "disabled" or scope != "system":
                     collect.assert_not_called()
-                    self.assertEqual(data["io_event_status"],
-                                     "disabled" if enabled == "disabled" else "not_applicable")
+                    self.assertEqual(data["io_event_status"], "not_applicable")
+
+    def test_io_journal_auto_policy(self):
+        m = c.io_events
+        # mode, profile, collector scope, VM detection, probe, skip reason
+        cases = [
+            (None, "enabled", "system", True, True, "virtual_machine"),
+            ("auto", "enabled", "system", False, True, None),
+            ("auto", "unknown", "system", None, True, None),
+            ("auto", "proxmox", "system", True, False, None),
+            ("enabled", "enabled", "system", True, False, None),
+            ("disabled", "enabled", "system", False, False, "disabled_by_config"),
+            ("disabled", "proxmox", "system", False, False, "disabled_by_config"),
+            ("auto", "lxc", "cgroup-v2-visible-root", True, False, "container_scope"),
+            ("enabled", "enabled", "cgroup-v2-visible-root", True, False, "container_scope"),
+            ("enabled", "lxc", "system", False, False, "container_scope"),
+        ]
+        observed = dict(io_event_status="ok", io_event_reason=None, io_events=[])
+        for mode, profile, scope, vm, probe, reason in cases:
+            with self.subTest(mode=mode, profile=profile, scope=scope, vm=vm), \
+                    patch.dict(c.os.environ, {"SERVER_TOOLS_MONITORING_PROFILE": profile,
+                                              "SERVER_TOOLS_COLLECT_IO_EVENTS": "1"}), \
+                    patch.object(Path, "read_text", return_value=""), \
+                    patch.object(c, "cmd", return_value=subprocess.CompletedProcess([], 1)), \
+                    patch.object(c, "collect_block_io", return_value=["native"]), \
+                    patch.object(c, "collect_cgroup_io", return_value=["cgroup"]), \
+                    patch.object(c, "pressure", return_value={"some": {"total": 42}}), \
+                    patch.object(m, "virtual_machine", return_value=vm) as detect, \
+                    patch.object(m, "collect", return_value=observed) as collect, \
+                    patch.object(m, "deactivate", return_value=True) as deactivate:
+                data, problems, status = c.io(scope, {} if mode is None else {"io_kernel_events": mode}, {})
+                self.assertEqual((status, problems), ("ok", []))
+                self.assertEqual(data["block_io"], ["native"] if scope == "system" and profile != "lxc"
+                                 else ["cgroup"] if scope != "system" and profile == "lxc" else None)
+                self.assertEqual(data["io_psi"], {"some": {"total": 42}})
+                self.assertEqual(data["interfaces"], [])
+                self.assertEqual(detect.call_count, int(probe))
+                self.assertEqual(collect.call_count, int(reason is None))
+                self.assertEqual(deactivate.call_count, int(reason in ("virtual_machine", "disabled_by_config")))
+                self.assertEqual(data["io_event_status"], "ok" if reason is None else "not_applicable")
+                self.assertEqual(data["io_event_reason"], reason)
+                self.assertEqual(data["io_events"], [] if reason is None else None)
+
+    def test_io_journal_auto_failure_and_manual_collection(self):
+        m = c.io_events
+        with patch.dict(c.os.environ, {"SERVER_TOOLS_MONITORING_PROFILE": "enabled",
+                                        "SERVER_TOOLS_COLLECT_IO_EVENTS": "1"}), \
+                patch.object(Path, "read_text", return_value=""), \
+                patch.object(c, "cmd", return_value=subprocess.CompletedProcess([], 1)), \
+                patch.object(c, "collect_block_io", return_value=["native"]), \
+                patch.object(m, "virtual_machine", return_value=None) as detect, \
+                patch.object(m, "collect", return_value=m.collect(access=lambda: False)) as collect, \
+                patch.object(m, "deactivate", return_value=False) as deactivate:
+            data, problems, status = c.io("system", {}, {})
+            self.assertEqual((status, data["io_event_reason"]), ("ok", "journal_access_unverified"))
+            self.assertEqual(problems[0]["severity"], "warning")
+            collect.assert_called_once()
+            deactivate.assert_not_called()
+            detect.return_value = True
+            data, problems, status = c.io("system", {}, {})
+            self.assertEqual((status, data["io_event_status"], data["io_events"]), ("ok", "unknown", None))
+            self.assertEqual(problems, [dict(metric="io_event_coverage", target="kernel_journal",
+                                             severity="warning", value="checkpoint_deactivation_failed")])
+            collect.assert_called_once()
+            deactivate.assert_called_once()
+            with self.assertRaises(c.ConfigurationError):
+                c.io("system", {"io_kernel_events": "invalid"}, {})
+            with patch.dict(c.os.environ, {"SERVER_TOOLS_COLLECT_IO_EVENTS": "0"}):
+                data, problems, status = c.io("system", {}, {})
+                self.assertNotIn("io_event_status", data)
+                self.assertEqual((status, problems), ("ok", []))
+            self.assertEqual(detect.call_count, 2)
+
+    def test_virtual_machine_probe(self):
+        m = c.io_events
+        cases = [(0, "kvm\n", "", True), (0, "vm-other\n", "", True),
+                 (1, "none\n", "", False), (1, "", "", None),
+                 (0, "none\n", "", None), (0, "kvm\n", "error", None),
+                 (2, "none\n", "", None)]
+        for rc, stdout, stderr, expected in cases:
+            with self.subTest(rc=rc, stdout=stdout, stderr=stderr), \
+                    patch.object(m.subprocess, "run",
+                                 return_value=subprocess.CompletedProcess([], rc, stdout, stderr)) as run:
+                self.assertIs(m.detect_virtual_machine(), expected)
+                self.assertEqual(run.call_args.args[0], ["/usr/bin/systemd-detect-virt", "--vm"])
+                self.assertEqual(run.call_args.kwargs["timeout"], 1)
+        for error in (OSError("missing"), subprocess.TimeoutExpired("probe", 1)):
+            with patch.object(m.subprocess, "run", side_effect=error):
+                self.assertIsNone(m.detect_virtual_machine())
+
+    def test_virtual_machine_boot_cache_and_deactivation(self):
+        m = c.io_events
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            boot = root / "boot"
+            boot.write_text("first")
+            cache = root / "virtualization.json"
+            # Keep tests independent of root ownership of the temporary directory.
+            def save(path, value):
+                path.write_text(c.json.dumps(value))
+                path.chmod(0o600)
+            with patch.object(m, "write_private", side_effect=save) as write, \
+                    patch.object(m.subprocess, "run",
+                                 return_value=subprocess.CompletedProcess([], 0, "kvm\n", "")) as run:
+                def check():
+                    return m.virtual_machine(runtime=root, boot_path=boot)
+                self.assertIs(check(), True)
+                self.assertIs(check(), True)
+                run.assert_called_once()
+                write.assert_called_once()
+                save(root / "cursor.json", {"cursor": "old"})
+                save(root / "activation.json", {"boot": "first"})
+                self.assertTrue(m.deactivate(runtime=root, persistent=root))
+                self.assertFalse((root / "cursor.json").exists())
+                self.assertFalse((root / "activation.json").exists())
+                self.assertTrue(cache.exists())
+                self.assertIs(check(), True)
+                run.assert_called_once()
+                boot.write_text("second")
+                run.return_value = subprocess.CompletedProcess([], 1, "none\n", "")
+                self.assertIs(check(), False)
+                self.assertIs(check(), False)
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(write.call_count, 2)
+                # Broken cache and failed probe must not disable coverage.
+                save(cache, {"boot": "second", "vm": "true"})
+                run.side_effect = OSError("probe unavailable")
+                self.assertIsNone(check())
+                self.assertIsNone(check())
+                self.assertEqual(write.call_count, 2)
+                run.side_effect = None
+                write.side_effect = OSError("cache unavailable")
+                self.assertIs(check(), False)
 
     def test_io_journal_cursor_and_events(self):
         m = c.io_events

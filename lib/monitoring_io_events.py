@@ -66,6 +66,47 @@ def write_private(path, value):
             os.unlink(tmp)
 
 
+def detect_virtual_machine():
+    """True for a detected VM, False for a confirmed non-VM, None on failure."""
+    try:
+        p = subprocess.run(["/usr/bin/systemd-detect-virt", "--vm"],
+                           capture_output=True, text=True, timeout=1,
+                           env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        kind = p.stdout.strip()
+        if not p.stderr and p.returncode == 0 and kind != "none" and re.fullmatch(r"[a-z0-9_-]+", kind):
+            return True
+        if not p.stderr and p.returncode == 1 and kind == "none":
+            return False
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def virtual_machine(*, runtime=RUNTIME, boot_path=BOOT, detect=detect_virtual_machine):
+    """Reuse a confirmed result within the current boot, not across boots."""
+    path = runtime / "virtualization.json"
+    try:
+        boot = boot_path.read_text().strip()
+    except (OSError, ValueError):
+        boot = ""
+    if boot:
+        try:
+            cached = read_private(path)
+            if (isinstance(cached, dict) and cached.get("boot") == boot
+                    and type(cached.get("vm")) is bool):
+                return cached["vm"]
+        except (OSError, ValueError):
+            pass
+    result = detect()
+    if boot and type(result) is bool:
+        try:
+            write_private(path, {"boot": boot, "vm": result})
+        except (OSError, ValueError):
+            # The cache is optional; the direct probe remains authoritative.
+            pass
+    return result
+
+
 def trusted_journal_access():
     # An empty unprivileged journal is not evidence that the kernel is healthy.
     if os.geteuid() == 0:

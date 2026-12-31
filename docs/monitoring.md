@@ -523,8 +523,26 @@ stale snapshot as positive evidence.
 
 The existing monitoring-io job reads the local kernel journal with a bounded
 incremental cursor, only in system scope (never host kernel logs in LXC).
-`io_kernel_events=disabled` in monitoring.conf opts out and clears the local
-cursor/activation marker. No privilege elevation or journal-group changes are
+Decision 2027-01-01 (time unknown): the central default is now
+`io_kernel_events=auto`, replacing `enabled`. Only the kernel-event collection
+is affected; block/network counters and PSI remain enabled as before.
+
+| Mode in `/etc/server-tools/jobs/monitoring.conf` | Physical system | Detected VM | Proxmox profile | Container |
+| --- | --- | --- | --- | --- |
+| `auto` (default) | enabled | not applicable | enabled | not applicable |
+| `enabled` | enabled | enabled | enabled | not applicable |
+| `disabled` | not applicable | not applicable | not applicable | not applicable |
+
+Use an active local `io_kernel_events="enabled"` assignment in a VM with
+passed-through physical storage, or `io_kernel_events="disabled"` to opt out.
+No automatic passthrough detection. Existing active local overrides remain
+effective; commented defaults do not override the new central value.
+A bounded `systemd-detect-virt --vm` probe is performed only when needed in auto
+mode. Confirmed VM/non-VM results are cached in a private runtime file for the
+current boot; an unsuccessful/ambiguous probe is not cached and leaves
+collection enabled. The explicit Proxmox profile is treated as a host.
+An intentional opt-out in system scope clears the local cursor/activation
+marker (also on automatic VM opt-out). No privilege elevation or journal-group changes are
 performed automatically. The server-tools account needs verified access to the
 kernel journal (root or an existing systemd-journal/adm membership). Operators
 must review the broad system-log read access before granting it. Otherwise
@@ -534,8 +552,13 @@ event collection reporting unknown adds a Warning violation
 (`metric=io_event_coverage`, `target=kernel_journal`, `value=io_event_reason`).
 This reports unavailable monitoring coverage, not damage to a disk; the overall
 observation category is warning while performance collection remains ok.
-A successful subsequent observation removes the violation. Disabled or
-not-applicable event collection emits no coverage warning; partial coverage
+A successful subsequent observation removes the violation. A successful
+intentional opt-out or container scope emits `io_event_status=not_applicable`,
+`io_events=null` and reason `disabled_by_config`, `virtual_machine` or
+`container_scope` (replacing the former explicit opt-out status `disabled`).
+This is not evidence that the disk is healthy or that an existing disk fault
+has resolved. A failed cursor/activation cleanup emits unknown with reason
+`checkpoint_deactivation_failed` and a coverage warning instead. Partial coverage
 continues to be reported separately. Journal permissions are not changed automatically.
 One bounded journal read per usual observation (4 s timeout, at most 1001
 records); a failed seek may require a second bounded read. First activation
