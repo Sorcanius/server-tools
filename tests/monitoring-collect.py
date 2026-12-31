@@ -516,7 +516,12 @@ class Collect(unittest.TestCase):
         self.assertEqual(c.configured_paths('["/a","/b"]'), {"/a": "warning", "/b": "warning"})
         self.assertEqual(c.configured_paths('{"/a":"critical","/b":"error"}'),
                          {"/a": "critical", "/b": "error"})
-        for value in ('null', 'true', '["relative"]', '["/x","/x"]', '[1]',
+        self.assertEqual(c.configured_paths('["/x","/x"]'), {"/x": "warning"})
+        self.assertEqual(c.configured_paths('{"/x":"warning","/x":"warning"}'), {"/x":"warning"})
+        self.assertEqual(c.configured_services('{"test.service":"active","test.service":"active"}'),
+                         {"test.service":"active"})
+        self.assertEqual(c.configured_smart_devices('["/dev/sda","/dev/sda"]'), ["/dev/sda"])
+        for value in ('null', 'true', '["relative"]', '[1]',
                       '{"/x":"warning","/x":"error"}', '{"/x":"info"}',
                       '{"/x":null}', '{"": "error"}', 'not json',
                       c.json.dumps(["/a\n"]), c.json.dumps(["/" + "x" * 1024]),
@@ -576,6 +581,8 @@ class Collect(unittest.TestCase):
 
     def test_path_users_configuration(self):
         expected = {"/x": "error", "/y": "warning"}
+        self.assertEqual(c.configured_path_users('{"/x":"appuser","/x":"appuser"}', expected),
+                         {"/x": "appuser"})
         self.assertEqual(c.configured_path_users('{"/x":"appuser"}', expected),
                          {"/x": "appuser"})
         local = """path_users='{"/x":"#12345","/y":"appuser"}'"""

@@ -395,6 +395,20 @@ class PlanCacheTests(unittest.TestCase):
         self.assertEqual(plan['activation_reasons']['mount-check'], 'group_disabled')
         self.assertIn('monitoring-services', plan['launch_tokens'])
 
+    def test_identical_target_duplicates_keep_jobs_enabled(self):
+        self.files[sc.LOCAL / 'scheduler-groups.conf'] = 'base=enabled\nmonitoring=enabled'
+        self.files[sc.LOCAL_MONITORING] = (
+            'paths=\'{"/marker":"warning","/marker":"warning"}\'\n'
+            'path_users=\'{"/marker":"appuser","/marker":"appuser"}\'\n'
+            'services=\'{"test.service":"active","test.service":"active"}\'\n'
+            'smart_devices=\'["/dev/sda","/dev/sda"]\'')
+        plan = sc.read_plan(cached=True)
+        for job in ('monitoring-paths', 'monitoring-services', 'monitoring-smart'):
+            self.assertIn(job, plan['launch_tokens'])
+            self.assertEqual(plan['activation_reasons'][job], 'enabled')
+        self.assertEqual(plan['monitoring_targets']['monitoring-paths'], {'/marker':'warning'})
+        self.assertEqual(plan['monitoring_targets']['monitoring-services'], {'test.service':'active'})
+
     def test_invalid_configuration_is_not_empty(self):
         self.files[sc.LOCAL / 'scheduler-groups.conf'] = 'base=enabled\nmonitoring=enabled'
         for local in ("paths='invalid'", "paths='[]'\npath_users='{\"/not-configured\":\"app\"}'",

@@ -31,7 +31,7 @@ paths='{"/srv/example/.marker":"error","/mnt/other":"warning"}'
 path_users='{"/srv/example/.marker":"appuser","/mnt/other":"#12345"}'
 ```
 
-Bis zu 32 explizite absolute Pfade (je max. 1024 UTF-8-Bytes); Severity warning/error/critical. Default `{}`: keine Ziele, daher kein periodischer Lauf (auch nicht mit enabled=true). Ungültige Konfiguration ist nicht leer. Ohne path_users läuft die Prüfung als server-tools; ein optionaler Eintrag pro bereits definiertem Pfad legt einen nicht-root Benutzer oder eine kanonische numerische UID mit führendem # fest, **keine GID**.
+Bis zu 32 explizite absolute Pfade (je max. 1024 UTF-8-Bytes); Severity warning/error/critical. Default `{}`: keine Ziele, daher kein periodischer Lauf (auch nicht mit enabled=true). Identische Pfad- und Benutzerduplikate werden für die Prüfung zusammengefasst (Entscheidung 2026-12-31, Uhrzeit unbekannt); widersprüchliche Zuordnungen bleiben Konfigurationsfehler. Ungültige Konfiguration ist nicht leer und blockiert die Übertragung anderer Job-Konfigurationen im Snapshot nicht. Ohne path_users läuft die Prüfung als server-tools; ein optionaler Eintrag pro bereits definiertem Pfad legt einen nicht-root Benutzer oder eine kanonische numerische UID mit führendem # fest, **keine GID**.
 
 Delegation erfordert eine gezielte lokale sudoers-Freigabe exakt für den Helper mit dem jeweiligen Pfad, z. B. mit `visudo -f /etc/sudoers.d/server-tools-path-probe` (als root):
 

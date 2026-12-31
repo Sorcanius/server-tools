@@ -96,8 +96,13 @@ class SnapshotTests(unittest.TestCase):
         text, config = self.config()
         for value in ('[]', '{"bad":"active"}', '{"test.service":"unknown"}',
                       '{"test.service":"active","test.service":"inactive"}'):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                self.snapshot_details(text, config, value, 'UTC', REVISION, IDENTITY)
+            with self.subTest(value=value):
+                data = self.snapshot_details(text, config, value, 'UTC', REVISION, IDENTITY)
+                row = next(j for j in data['jobs'] if j['job_id'] == 'monitoring-services')
+                self.assertTrue(row['enabled'])
+                self.assertEqual(row['error_code'], 'CONFIG_INVALID_VALUE')
+                self.assertIsNone(data['services'])
+                self.assertEqual(data['snapshot_status'], 'complete')
 
     def test_paths(self):
         text, config = self.config(group='monitoring=lxc')
@@ -111,14 +116,20 @@ class SnapshotTests(unittest.TestCase):
                                           '{"/example":"critical"}',
                                           path_user_settings='{"/example":"appuser"}')
         self.assertEqual(delegated, data)
-        with self.assertRaises(ValueError):
-            self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
-                                  '{"/example":"critical"}',
-                                  path_user_settings='{"/other":"appuser"}')
+        duplicated = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+                                           '{"/example":"critical","/example":"critical"}',
+                                           path_user_settings='{"/example":"appuser","/example":"appuser"}')
+        self.assertEqual(duplicated, data)
+        invalid = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
+                                        '{"/example":"critical"}',
+                                        path_user_settings='{"/other":"appuser"}')
+        self.assertIsNone(invalid['paths'])
         changed = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '["/example"]')
         self.assertNotEqual(data['snapshot_hash'], changed['snapshot_hash'])
-        with self.assertRaises(ValueError):
-            self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '{"invalid":"error"}')
+        invalid = self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY, '{"invalid":"error"}')
+        self.assertIsNone(invalid['paths'])
+        self.assertEqual(next(j for j in invalid['jobs'] if j['job_id'] == 'monitoring-paths')
+                         ['configuration_status'], 'invalid')
         text, config = self.config('monitoring-paths.enabled=false')
         self.assertEqual(self.snapshot_details(text, config, '{}', 'UTC', REVISION, IDENTITY,
                                               '{"invalid":"error"}')['paths'], [])
@@ -209,17 +220,34 @@ class SnapshotTests(unittest.TestCase):
                 patch.object(snap, 'read_effective_thresholds',
                              return_value=threshold_config.effective(THRESHOLD_DEFAULTS, '')), \
                 patch.object(snap, 'publish', return_value=0) as publish, \
-                patch.object(snap, 'write_state'):
+                patch.object(snap, 'write_state') as save:
             self.assertEqual(snap.main(), 0)
             details = publish.call_args.args[0]
             self.assertEqual(details['services'], [{'name': 'test.service', 'expected': 'active'}])
             self.assertEqual(details['paths'], [{'path': '/example', 'severity': 'critical'}])
-            # No complete snapshot if an active target declaration is invalid.
+            # Regression: a bad path configuration must not suppress the mount-check
+            # deactivation or the other job declarations.
             config['monitoring_targets'].pop('monitoring-paths')
             config['activation_reasons']['monitoring-paths'] = 'configuration_unknown'
+            config['jobs']['mount-check.enabled'] = 'false'
+            config['launch_tokens'].pop('mount-check')
+            config['activation_reasons']['mount-check'] = 'no_targets'
             publish.reset_mock()
-            self.assertEqual(snap.main(), 1)
-            publish.assert_not_called()
+            save.reset_mock()
+            self.assertEqual(snap.main(), 0)
+            publish.assert_called_once()
+            save.assert_called_once()
+            details = publish.call_args.args[0]
+            rows = {r['job_id']: r for r in details['jobs']}
+            self.assertEqual(details['snapshot_status'], 'complete')
+            self.assertEqual(len(rows), len(config['delay_plans']))
+            self.assertIsNone(details['paths'])
+            self.assertTrue(rows['monitoring-paths']['enabled'])
+            self.assertEqual(rows['monitoring-paths']['configuration_status'], 'invalid')
+            self.assertEqual(rows['monitoring-paths']['error_code'], 'CONFIG_INVALID_VALUE')
+            self.assertFalse(rows['mount-check']['enabled'])
+            self.assertEqual(rows['mount-check']['activation_reason'], 'no_targets')
+            self.assertEqual(details['services'], [{'name': 'test.service', 'expected': 'active'}])
 
     def test_due_ack_and_retry(self):
         jobs, config = self.config()
@@ -255,11 +283,17 @@ class SnapshotTests(unittest.TestCase):
                     patch.object(snap, 'cron_timezone', return_value='UTC'), \
                     patch.object(snap, 'read_state', return_value={}), \
                     patch.object(snap, 'read_effective_thresholds', side_effect=error), \
-                    patch.object(snap, 'publish') as publish, \
+                    patch.object(snap, 'publish', return_value=0) as publish, \
                     patch.object(snap, 'write_state') as save:
-                self.assertEqual(snap.main(), 1)
-                publish.assert_not_called()
-                save.assert_not_called()
+                self.assertEqual(snap.main(), 0)
+                publish.assert_called_once()
+                save.assert_called_once()
+                details = publish.call_args.args[0]
+                rows = {j['job_id']: j for j in details['jobs']}
+                for job in snap.THRESHOLD_METRICS:
+                    self.assertIsNone(rows[job]['effective_thresholds'])
+                    self.assertEqual(rows[job]['configuration_status'], 'invalid')
+                self.assertEqual(details['snapshot_status'], 'complete')
 
 if __name__ == '__main__':
     unittest.main()

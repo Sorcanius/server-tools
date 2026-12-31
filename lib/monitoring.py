@@ -41,8 +41,8 @@ def configured_services(value):
     def unique_pairs(pairs):
         result = {}
         for key, item in pairs:
-            if key in result:
-                raise ValueError("Duplicate service")
+            if key in result and result[key] != item:
+                raise ValueError("Conflicting service")
             result[key] = item
         return result
 
@@ -60,14 +60,14 @@ def configured_paths(value):
     def unique_pairs(pairs):
         result = {}
         for key, item in pairs:
-            if key in result:
-                raise ValueError("Duplicate path")
+            if key in result and result[key] != item:
+                raise ValueError("Conflicting path")
             result[key] = item
         return result
 
     paths = json.loads(value, object_pairs_hook=unique_pairs)
     if isinstance(paths, list):
-        if not all(isinstance(p, str) for p in paths) or len(set(paths)) != len(paths):
+        if not all(isinstance(p, str) for p in paths):
             raise ValueError("Invalid paths")
         paths = dict.fromkeys(paths, "warning")
     if not isinstance(paths, dict) or len(paths) > 32 or any(
@@ -83,8 +83,8 @@ def configured_path_users(value, paths):
     def unique_pairs(pairs):
         result = {}
         for key, item in pairs:
-            if key in result:
-                raise ValueError("Duplicate path user")
+            if key in result and result[key] != item:
+                raise ValueError("Conflicting path user")
             result[key] = item
         return result
 
@@ -105,9 +105,12 @@ def configured_path_users(value, paths):
 def configured_smart_devices(value):
     """Validate explicitly selected device paths; never discover devices."""
     devices = json.loads(value)
-    if not isinstance(devices, list) or len(devices) > 32 or any(
+    if not isinstance(devices, list) or any(
         not isinstance(d, str) or not re.fullmatch(r"/dev/[A-Za-z0-9_.+:/-]+", d)
         or ".." in d.split("/") for d in devices
     ):
+        raise ValueError("Invalid smart_devices")
+    devices = list(dict.fromkeys(devices))
+    if len(devices) > 32:
         raise ValueError("Invalid smart_devices")
     return devices

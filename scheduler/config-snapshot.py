@@ -82,6 +82,11 @@ def read_effective_thresholds():
     return reader.read_effective()
 
 
+def invalid_configuration(row):
+    # Fixed machine-readable diagnosis; no raw values, credentials or users.
+    row.update(configuration_status='invalid', error_code='CONFIG_INVALID_VALUE')
+
+
 def snapshot_details(jobs_text, effective, service_settings, timezone, revision, identity,
                      path_settings='{}', *, thresholds, path_user_settings='{}'):
     settings = effective['snapshot_settings']
@@ -112,26 +117,49 @@ def snapshot_details(jobs_text, effective, service_settings, timezone, revision,
                          run_telemetry=enabled(values[job + '.run_telemetry'])))
         if job == 'monitoring-system':
             jobs[-1]['failed_units_enabled'] = active and enabled(values[job + '.failed_units'])
+        if active and effective['activation_reasons'][job] == 'configuration_unknown':
+            invalid_configuration(jobs[-1])
         if job in THRESHOLD_METRICS:
             metrics = THRESHOLD_METRICS[job]
-            jobs[-1]['effective_thresholds'] = {metric: thresholds[metric] for metric in metrics}
-            published_metrics.update(metrics)
+            if thresholds is None:
+                jobs[-1]['effective_thresholds'] = None
+                invalid_configuration(jobs[-1])
+            else:
+                jobs[-1]['effective_thresholds'] = {metric: thresholds[metric] for metric in metrics}
+                published_metrics.update(metrics)
     if not jobs:
         raise ValueError('empty job definitions')
-    if published_metrics != set(thresholds):
+    if thresholds is not None and published_metrics != set(thresholds):
         raise ValueError('unmapped monitoring threshold')
-    monitor_active = any(row['job_id'] == 'monitoring-services' and row['enabled'] for row in jobs)
-    units = configured_services(service_settings) if monitor_active else {}
-    paths_active = any(row['job_id'] == 'monitoring-paths' and row['enabled'] for row in jobs)
-    paths = configured_paths(path_settings) if paths_active else {}
-    if paths_active:
+    by_job = {row['job_id']: row for row in jobs}
+
+    def target_rows(job, parse, raw, project):
+        row = by_job.get(job)
+        if row is None or not row['enabled']:
+            return []
+        try:
+            if row.get('configuration_status') == 'invalid' or raw is None:
+                raise ValueError('invalid target declaration')
+            return [project(k, v) for k, v in sorted(parse(raw).items())]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            invalid_configuration(row)
+            # Unknown is not a verified empty selection.
+            return None
+
+    def parse_paths(raw):
+        paths = configured_paths(raw)
         configured_path_users(path_user_settings, paths)
+        return paths
+
+    units = target_rows('monitoring-services', configured_services, service_settings,
+                        lambda k, v: dict(name=k, expected=v))
+    paths = target_rows('monitoring-paths', parse_paths, path_settings,
+                        lambda k, v: dict(path=k, severity=v))
     details = dict(snapshot_version=1, snapshot_status='complete',
                    cron_timezone=timezone, git_commit=revision,
                    snapshot_interval_s=interval, snapshot_offset_s=offset,
                    groups=groups, jobs=sorted(jobs, key=lambda row: row['job_id']),
-                   services=[dict(name=k, expected=v) for k, v in sorted(units.items())],
-                   paths=[dict(path=k, severity=v) for k, v in sorted(paths.items())])
+                   services=units, paths=paths)
     details['monitoring_profile'] = effective.get('monitoring_profile', 'disabled')
     details['snapshot_hash'] = sha256(canonical(details).encode('ascii')).hexdigest()
     return details
@@ -227,15 +255,16 @@ def main():
         if not re.fullmatch(r'[0-9a-f]{40,64}', revision):
             raise ValueError('revision')
         # Reuse the validated declarations captured with the effective plan.
-        # An invalid active declaration has no entry and prevents a complete
-        # snapshot, rather than fabricating an empty target list.
-        active = effective['launch_tokens']
+        # Missing declarations are unknown, not empty; all job rows still publish.
         targets = effective['monitoring_targets']
-        service_settings = json.dumps(targets['monitoring-services']) if 'monitoring-services' in active else '{}'
-        path_settings = json.dumps(targets['monitoring-paths']) if 'monitoring-paths' in active else '{}'
+        service_settings = json.dumps(targets['monitoring-services']) if 'monitoring-services' in targets else None
+        path_settings = json.dumps(targets['monitoring-paths']) if 'monitoring-paths' in targets else None
+        try:
+            thresholds = read_effective_thresholds()
+        except (cfg.ConfigError, ValueError, OSError, KeyError, TypeError, RuntimeError):
+            thresholds = None
         details = snapshot_details(jobs_text, effective, service_settings, cron_timezone(),
-                                   revision, identity, path_settings,
-                                   thresholds=read_effective_thresholds())
+                                   revision, identity, path_settings, thresholds=thresholds)
         rc = publish(details)
         if rc == 2:  # output_ready: intentionally disabled
             return 0
