@@ -127,7 +127,7 @@ from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
 start = source.index("publish_reset() (")
-end = source.index("\n# Only checks with", start)
+end = source.index("\n# Only these jobs", start)
 stub = """publish_reset() (
     jq -cn --arg target "$1" --arg service "$2" --arg message "$3" --argjson details "$4" '
         {target:$target,service:$service,message:$message,details:$details}' >> "$RESET_TEST_CAPTURE"
@@ -160,16 +160,29 @@ touch "$fixture/locks/repository.lock"
 export RESET_CHECK_CAPTURE="$fixture/check-capture"
 cat > "$fixture/configuration.py" <<'PYPLAN'
 import json
+import os
+from pathlib import Path
 import sys
-jobs = "monitoring-cpu monitoring-memory monitoring-filesystem monitoring-io monitoring-proxmox monitoring-proxmox-storage mount-check monitoring-services monitoring-paths monitoring-smart monitoring-system monitoring-raid monitoring-inventory heartbeat".split()
+jobs = "monitoring-cpu monitoring-memory monitoring-filesystem monitoring-io monitoring-proxmox monitoring-proxmox-storage mount-check monitoring-services monitoring-paths monitoring-smart monitoring-system monitoring-raid monitoring-inventory heartbeat debian-update project-zomboid-update".split()
+disabled = {"mount-check": "no_targets", "debian-update": "job_disabled", "project-zomboid-update": "group_disabled"}
+scripts = {job: "/opt/server-tools/jobs/" + job + "/run.sh" for job in jobs}
+scripts["project-zomboid-update"] = "/opt/server-tools/projects/project-zomboid/update/check-update.sh"
 if sys.argv[1] == "read-job-inventory":
-    print(json.dumps({job: {"enabled": job != "debian-update", "script": "/unused", "activation_reason": "enabled"}
-                      for job in jobs + ["debian-update", "project-zomboid-update"]}))
+    print(json.dumps({job: {"enabled": job not in disabled, "script": scripts[job],
+                            "activation_reason": disabled.get(job, "enabled")} for job in jobs}))
     sys.exit(0)
 values = {job + "." + key: value for job in jobs
-          for key, value in (("user", "root" if job == "mount-check" or job.startswith("monitoring-proxmox") else "server-tools"), ("timeout", "600" if job == "mount-check" else "15"))}
+          for key, value in (("user", "root" if job in ("mount-check", "debian-update", "project-zomboid-update") or job.startswith("monitoring-proxmox") else "server-tools"),
+                             ("timeout", "600" if job == "mount-check" else "0" if job == "debian-update" else "1800" if job == "project-zomboid-update" else "15"),
+                             ("expected_duration_s", "120" if job == "debian-update" else "null"))}
 values["monitoring-system.failed_units"] = "false"
-print(json.dumps({"jobs":values,"monitoring_profile":"lxc","activation_reasons":{job:"no_targets" if job=="mount-check" else "enabled" for job in jobs},"launch_tokens":{job:"token" for job in jobs if job!="mount-check"}}))
+if os.environ.get("RESET_CHECK_CHANGE") == "1":
+    marker = Path(__file__).with_name("plan-read")
+    if marker.exists():
+        values["debian-update.timeout"] = "99"
+    else:
+        marker.touch()
+print(json.dumps({"jobs":values,"monitoring_profile":"lxc","activation_reasons":{job:disabled.get(job,"enabled") for job in jobs},"launch_tokens":{job:"token" for job in jobs if job not in disabled}}))
 PYPLAN
 cat > "$fixture/run-job.sh" <<'SHRUN'
 #!/usr/bin/env bash
@@ -222,13 +235,38 @@ bash "$menu" mount-check | jq -e '.action=="run_check" and .enabled==false and .
 bash "$menu" mount-check --apply >/dev/null
 jq -e '.[0]=="mount-check" and .[12]=="true"' "$RESET_CHECK_CAPTURE" >/dev/null
 rm -f -- "$RESET_CHECK_CAPTURE"
-if bash "$menu" check debian-update --apply >/dev/null 2>&1 ||
-   bash "$menu" check project-zomboid-update --apply >/dev/null 2>&1 ||
-   bash "$menu" check /bin/sh --apply >/dev/null 2>&1; then
-    echo "Unsafe non-diagnostic job allowed" >&2
+# Other jobs use the actual registered script, even when not enabled.
+# Preview and cancelled menu selection cannot execute the workload.
+bash "$menu" check debian-update | jq -e '.execution_mode=="registered_workload" and .repairs_allowed==true and .enabled==false and .activation_reason=="job_disabled" and .user=="root" and .timeout_s==0 and .expected_duration_s==120' >/dev/null
+printf '13\n15\nn\n0\n' | bash "$menu" >/dev/null
+[[ ! -e "$RESET_CHECK_CAPTURE" ]]
+bash "$menu" check debian-update --apply >/dev/null
+printf '13\n16\nj\n0\n' | bash "$menu" >/dev/null
+jq -es '
+    length==2 and .[0][0:5]==["debian-update","/opt/server-tools/jobs/debian-update/run.sh","root","0","null"]
+    and .[0][9:13]==["true","120","","true"]
+    and .[1][0:5]==["project-zomboid-update","/opt/server-tools/projects/project-zomboid/update/check-update.sh","root","1800","null"]
+    and .[1][9:13]==["true","null","","true"]
+' "$RESET_CHECK_CAPTURE" >/dev/null
+rm -f -- "$RESET_CHECK_CAPTURE"
+for target in unknown /bin/sh '../debian-update'; do
+    if bash "$menu" check "$target" --apply >/dev/null 2>&1; then
+        echo "Unregistered or invalid job allowed" >&2
+        exit 1
+    fi
+done
+[[ ! -e "$RESET_CHECK_CAPTURE" ]]
+# A configuration change between preview and locked revalidation aborts.
+if RESET_CHECK_CHANGE=1 bash "$menu" check debian-update --apply >/dev/null 2>&1; then
+    echo "Changed execution plan accepted" >&2
     exit 1
 fi
 [[ ! -e "$RESET_CHECK_CAPTURE" ]]
+set +e
+RESET_CHECK_EXIT=100 bash "$menu" check debian-update --apply >/dev/null 2>&1
+rc=$?
+set -e
+[[ "$rc" == 100 ]]
 set +e
 RESET_CHECK_EXIT=75 bash "$menu" check monitoring-cpu --apply >/dev/null 2>&1
 rc=$?
@@ -238,7 +276,7 @@ echo 'Real check menu and one-shot runner contract passed (offline).'
 
 # Job reset is a separate operator event, never a runner invocation.
 rm -f -- "$RESET_TEST_CAPTURE" "$RESET_CHECK_CAPTURE"
-[[ $(bash "$menu" --version) == 1.1.0 ]]
+[[ $(bash "$menu" --version) == 1.2.0 ]]
 for input in $'14\n0\n0\n' $'14\n1\nn\n0\n' $'14\n1\n'; do
     printf '%s' "$input" | bash "$menu" >/dev/null 2>&1
     [[ ! -e "$RESET_TEST_CAPTURE" && ! -e "$RESET_CHECK_CAPTURE" ]]

@@ -62,7 +62,18 @@ sudo dpkg --audit
 ```
 
 Die Paketliste zeigt den aktuellen lokal bekannten Stand; sie aktualisiert
-keine Paketquellen. Direkter echter Wartungslauf auf einem installierten
+keine Paketquellen. Bevorzugter echter Wartungslauf über den Job-Runner (Monitoring-Resetter ab 1.2.0):
+
+```bash
+sudo bash /opt/server-tools/tools/system-failed/monitoring-reset.sh check debian-update
+sudo bash /opt/server-tools/tools/system-failed/monitoring-reset.sh check debian-update --apply
+```
+
+Der erste Aufruf zeigt die Vorschau; der zweite führt die vollständige Paketwartung
+ohne Änderung des Zeitplans mit Job-Sperre und Lifecycle-Telemetrie aus.
+Auch deaktivierte Jobs sind für die bewusst bestätigte Einmalausführung verfügbar.
+
+Alternativ direkter echter Wartungslauf auf einem installierten
 Zielsystem (nicht parallel zur regulären Ausführung oder anderen Paketjobs,
 nur bei beabsichtigtem Upgrade):
 

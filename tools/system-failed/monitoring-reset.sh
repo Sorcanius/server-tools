@@ -3,11 +3,12 @@
 # An explicit synthetic OK observation applies to one selected fault object.
 # SMART reset added by decision 2026-12-24 (time not recorded).
 # Interactive selection and additional isolated state resets: 2026-12-27.
-# Additional manual checks: real observations, no repairs or configuration changes.
+# Additional manual checks: real observations, no repairs in diagnostic jobs.
+# Registered one-shot job execution extended 2027-01-01 (time not recorded).
 set -Eeuo pipefail
 umask 077
 # Increment the script version with each functional change.
-readonly RESETTER_VERSION='1.1.0'
+readonly RESETTER_VERSION='1.2.0'
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 
 usage() {
@@ -30,13 +31,16 @@ With arguments, without --apply the proposed details are shown only.
 With --apply (or explicit menu confirmation), root sends
 one explicit manual OK observation for the selected local object, regardless
 of its actual state or configuration. Defaults: active / warning.
-The check/mount-check commands instead run a real, one-time diagnostic job
-with lifecycle telemetry, without enabling it or repairing anything.
+The check command runs a real registered job once with lifecycle telemetry,
+without changing its scheduler activation or schedule. Diagnostic jobs, including
+mount-check, retain their non-repairing mode. Other jobs run their real workload
+and may change the system (e.g. install/remove packages or restart services).
+Use --apply only if the actual workload is intended.
 The job command publishes an explicit technical failure reset for a registered
 job, without executing it or asserting a successful run. Root is required to
 read the job inventory.
 The reboot-diagnosis command only displays local evidence; no MQTT publication.
-No repair or configuration change. A later real fault can be reported again.
+Reset commands do not repair or change configuration. A later real fault can be reported again.
 HELP
 }
 
@@ -163,14 +167,14 @@ publish_reset() (
 )
 
 
-# Only checks with a known read-only manual execution contract; never run
-# package updates, project updates or arbitrary paths from this tool.
+# Only these jobs have a known non-repairing diagnostic contract.
+# All other registered jobs are explicitly marked as potentially modifying.
 CHECK_JOBS=(monitoring-cpu monitoring-memory monitoring-filesystem monitoring-io
     monitoring-proxmox monitoring-proxmox-storage mount-check monitoring-services
     monitoring-paths monitoring-smart monitoring-system monitoring-raid
     monitoring-inventory heartbeat)
 
-check_job_allowed() {
+diagnostic_job() {
     local candidate
     for candidate in "${CHECK_JOBS[@]}"; do
         [[ "$1" != "$candidate" ]] || return 0
@@ -178,30 +182,56 @@ check_job_allowed() {
     return 1
 }
 
+# Preserve familiar diagnostic menu order, append other registered jobs.
+check_menu_jobs() {
+    local inventory candidate
+    inventory=$(job_inventory) || return 1
+    for candidate in "${CHECK_JOBS[@]}"; do
+        if jq -e --arg job "$candidate" 'has($job)' <<< "$inventory" >/dev/null; then
+            printf '%s\n' "$candidate"
+        fi
+    done
+    while IFS= read -r candidate; do
+        if ! diagnostic_job "$candidate"; then printf '%s\n' "$candidate"; fi
+    done < <(jq -r 'keys[]' <<< "$inventory")
+}
+
 check_plan() {
-    local job=$1 plan
-    check_job_allowed "$job" || { echo "monitoring-reset: unsupported check job" >&2; return 2; }
+    local job=$1 plan inventory diagnostic=false
+    [[ "$job" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ${#job} -le 128 ]] || { echo "monitoring-reset: invalid job ID" >&2; return 2; }
     (( EUID == 0 )) || { echo "monitoring-reset: root required to read effective job settings" >&2; return 1; }
+    inventory=$(job_inventory) || return 1
+    diagnostic_job "$job" && diagnostic=true
     plan=$(/usr/bin/python3 -I -B -S /opt/server-tools/scheduler/configuration.py read) || return 1
-    # Reuse the effective user/timeout and the optional failed-unit setting.
-    # A disabled job remains eligible for a real manual check.
-    jq -ce --arg job "$job" '
-        .jobs[$job+".user"] as $user | .jobs[$job+".timeout"] as $timeout
+    # Script identity comes exclusively from the validated registered inventory.
+    # A disabled job remains eligible for an explicitly requested one-shot run.
+    jq -ce --arg job "$job" --argjson inventory "$inventory" --argjson diagnostic "$diagnostic" '
+        $inventory[$job] as $entry
+        | .jobs[$job+".user"] as $user | .jobs[$job+".timeout"] as $timeout
+        | .jobs[$job+".expected_duration_s"] as $expected
         | .activation_reasons[$job] as $reason
-        | if ($user|type) == "string" and ($timeout|type) == "string" and ($reason|type) == "string"
-          then {action:"run_check",job_id:$job,script:("/opt/server-tools/jobs/"+$job+"/run.sh"),
-                user:$user,timeout_s:($timeout|tonumber),enabled:(.launch_tokens|has($job)),
-                activation_reason:$reason,run_telemetry:true,repairs_allowed:false,
+        | (.launch_tokens|has($job)) as $enabled
+        | if ($entry|type) == "object" and ($entry.script|type) == "string"
+             and ($entry.script|startswith("/opt/server-tools/"))
+             and ($user|type) == "string" and ($timeout|type) == "string"
+             and ($expected|type) == "string" and ($reason|type) == "string"
+             and $entry.activation_reason == $reason and $entry.enabled == $enabled
+          then {action:"run_check",job_id:$job,script:$entry.script,
+                user:$user,timeout_s:($timeout|tonumber),enabled:$enabled,
+                activation_reason:$reason,run_telemetry:true,
+                execution_mode:(if $diagnostic then "diagnostic" else "registered_workload" end),
+                repairs_allowed:($diagnostic|not),
+                expected_duration_s:(if $expected=="null" then null else ($expected|tonumber) end),
                 monitoring_profile:.monitoring_profile,
                 failed_units:(if $job=="monitoring-system" then
                     (.jobs[$job+".failed_units"]|ascii_downcase|IN("true","yes","on","enabled","1"))
                     else true end)}
-          else error("Check job unavailable") end
+          else error("Registered job unavailable or settings changed") end
     ' <<< "$plan"
 }
 
 run_check() (
-    local job=$1 preview=$2 current user timeout failed_units monitoring_profile run_id slot rc runtime=/run/server-tools/locks
+    local job=$1 preview=$2 current user timeout script expected diagnostic failed_units monitoring_profile run_id slot rc runtime=/run/server-tools/locks
     (( EUID == 0 )) || die 'Root required for --apply'
     [[ -d "$runtime" && ! -L "$runtime" && -f "$runtime/repository.lock" && ! -L "$runtime/repository.lock" ]] || die 'server-tools runtime unavailable'
     exec 8<>"$runtime/repository.lock" || die 'Unable to open repository lock'
@@ -211,6 +241,12 @@ run_check() (
     [[ "$current" == "$preview" ]] || die 'Check settings changed; retry with new preview'
     user=$(jq -er '.user' <<< "$current") || die 'Check user unavailable'
     timeout=$(jq -er '.timeout_s' <<< "$current") || die 'Check timeout unavailable'
+    script=$(jq -er '.script' <<< "$current") || die 'Job script unavailable'
+    expected=$(jq -r '.expected_duration_s' <<< "$current") || die 'Job duration unavailable'
+    diagnostic=$(jq -r '.execution_mode' <<< "$current")
+    if [[ "$diagnostic" != diagnostic ]]; then
+        printf 'Echte Job-Ausführung: Systemänderungen gemäß Jobfunktion möglich.\n' >&2
+    fi
     failed_units=$(jq -r '.failed_units' <<< "$current") || die 'Check settings unavailable'
     monitoring_profile=$(jq -er '.monitoring_profile | select(IN("disabled","enabled","lxc","proxmox"))' <<< "$current") || die 'Check profile unavailable'
     slot=$(date +%s) || die 'Unable to read current time'
@@ -218,8 +254,8 @@ run_check() (
     # Existing runner locks, timeout, real run ID and lifecycle reporting.
     # No scheduler token or cron interval: intentional immediate manual run.
     if /usr/bin/bash /opt/server-tools/scheduler/run-job.sh "$job" \
-        "/opt/server-tools/jobs/$job/run.sh" "$user" "$timeout" null 0 "" "$slot" "$run_id" true null "" true "$failed_units" "$monitoring_profile"; then
-        printf 'Prüflauf %s abgeschlossen; Fach- und Abschlussmeldung bestätigt. Fachlichen Zustand im Monitoring prüfen.\n' "$job"
+        "$script" "$user" "$timeout" null 0 "" "$slot" "$run_id" true "$expected" "" true "$failed_units" "$monitoring_profile"; then
+        printf 'Job %s erfolgreich ausgeführt; Lifecycle-Abschluss bestätigt. Fachlichen Zustand und Meldungen im Monitoring prüfen.\n' "$job"
     else
         rc=$?
         printf 'Prüflauf %s fehlgeschlagen, übersprungen oder Zustellung nicht bestätigt (Exit-Code %s).\n' "$job" "$rc" >&2
@@ -333,7 +369,8 @@ reboot_diagnosis() {
 
 interactive() {
     local selection selected_target selected_option chosen_kind answer preview service message details check_job
-    local -a args
+    local -a args available_checks
+    local available
     while :; do
         printf '\n=== Server-Tools: Monitoring zurücksetzen ===\n'
         choose "Welche Komponente?" \
@@ -349,7 +386,7 @@ interactive() {
             'Linux md-RAID – Array' \
             'Proxmox – echte Prüfung' \
             'Proxmox Storage – echte Prüfung' \
-            'Job-Ausführung – Prüfjob auswählen' \
+            'Job-Ausführung – registrierten Job auswählen' \
             'Job-Ausführungsfehler – manuell zurücksetzen' || return 0
         check_job=
         case "$selection" in
@@ -366,8 +403,13 @@ interactive() {
             11) check_job=monitoring-proxmox;;
             12) check_job=monitoring-proxmox-storage;;
             13)
-                choose "Welcher Prüfjob soll einmalig ausgeführt werden?" "${CHECK_JOBS[@]}" || continue
-                check_job=${CHECK_JOBS[selection-1]};;
+                if ! available=$(check_menu_jobs) || [[ -z "$available" ]]; then
+                    printf 'Job-Inventur nicht verfügbar; keine Ausführung.\n'
+                    continue
+                fi
+                mapfile -t available_checks <<< "$available"
+                choose "Welcher Job soll einmalig ausgeführt werden?" "${available_checks[@]}" || continue
+                check_job=${available_checks[selection-1]};;
             14) chosen_kind=job;;
         esac
         if [[ -n "$check_job" ]]; then
@@ -376,7 +418,12 @@ interactive() {
                 continue
             fi
             jq . <<< "$preview" || continue
-            printf '\nEchte einmalige Prüfung, ohne Reparatur oder Änderung des Zeitplans.\nJetzt ausführen? [j/N]: '
+            if jq -e '.execution_mode=="diagnostic"' <<< "$preview" >/dev/null; then
+                printf '\nEchte einmalige Prüfung, ohne Reparatur oder Änderung des Zeitplans.\n'
+            else
+                printf '\nEchte einmalige Job-Ausführung; Systemänderungen (z. B. Paketupdates oder Dienstneustarts) möglich. Zeitplan bleibt unverändert.\n'
+            fi
+            printf 'Jetzt ausführen? [j/N]: '
             IFS= read -r answer || return 0
             case "$answer" in
                 j|J|ja|Ja|JA) run_check "$check_job" "$preview" || true;;
