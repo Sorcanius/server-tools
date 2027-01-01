@@ -798,13 +798,17 @@ class Collect(unittest.TestCase):
                  SimpleNamespace(st_mode=stat.S_IFCHR)]
         replies = [subprocess.CompletedProcess([], 0, c.json.dumps(self.smart_sample())),
                    subprocess.CompletedProcess([], 0, "{}")]
+        # Synthetic devices have no host-specific by-id/by-path aliases.
+        # Do not let real alias lookups consume the mocked device stat calls.
         with patch.object(c.shutil, "which", return_value="/usr/sbin/smartctl"), \
+                patch.object(c.Path, "iterdir", return_value=[]), \
                 patch.object(c.os, "stat", side_effect=modes), \
                 patch.object(c.os.path, "realpath", side_effect=lambda p: p), \
                 patch.object(c, "cmd", side_effect=replies) as command:
             data, problems, status = c.smart("system", settings, {})
         self.assertEqual(status, "partial")
         self.assertEqual([r["status"] for r in data["disks"]], ["ok", "skipped_or_unknown", "unknown"])
+        self.assertEqual(data["disks"][0]["identity_quality"], "device_path")
         self.assertEqual(problems, [])
         self.assertEqual(command.call_count, 2)
         # smartctl 7.5 rejects the equals sign in the short form -j=o.
